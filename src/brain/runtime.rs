@@ -421,8 +421,8 @@ impl BrainRuntime {
             };
 
             report.intent_summary = truncate(&turn.intent_summary, 500);
-            report.subgoals = turn.subgoals.into_iter().take(24).collect();
-            report.beliefs.unknowns = turn.unknowns.into_iter().take(24).collect();
+            report.subgoals = turn.subgoals.iter().take(24).cloned().collect();
+            report.beliefs.unknowns = turn.unknowns.iter().take(24).cloned().collect();
             report.beliefs.replace_hypotheses(turn.hypotheses.clone());
             report.events.push(BrainEvent::ModelTurn {
                 cycle,
