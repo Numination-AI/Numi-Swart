@@ -1,96 +1,71 @@
 ---
 license: apache-2.0
-library_name: pytorch
-pipeline_tag: text-generation
 tags:
-- from-scratch
-- decoder-only
-- byte-level
 - numi-swart
+- tokenizer
+- byte-level-bpe
+- memory
+- from-scratch
 ---
 
 # Numi-Swart
 
-Numi-Swart is an open-source, decoder-only language-model project built from scratch for the Numination Coder ecosystem.
+Numi-Swart is being built from first principles for the Numination ecosystem. The project starts with two foundations: a trainable tokenizer and persistent memory.
 
-**Current status: research implementation.** This repository contains the model architecture, byte tokenizer, training pipeline, generation utilities, evaluation entry points, and tests. It does **not** contain pretrained weights. A randomly initialized model is not a useful coding assistant; useful capabilities require a lawful, documented corpus, substantial training, evaluation, and safety work.
+**Status:** foundational implementation. No language-model weights are included or claimed.
 
-## Design
+## 1. Byte-level BPE tokenizer
 
-- Decoder-only Transformer with causal self-attention, pre-normalization, GELU MLPs and learned positional embeddings.
-- UTF-8 byte tokenizer (256 token IDs; no external tokenizer/model dependency).
-- Configurable model sizes. The `medium` preset is 12 layers, 768 hidden dimensions, 12 attention heads and a 2,048-token context window (approximately 86M parameters; exact count is printed by the CLI).
-- Training from randomly initialized weights using plain text files.
-- Checkpoint save/load, text generation and validation loss evaluation.
-- CPU-friendly tiny configuration for tests and smoke runs.
+`ByteBPETokenizer` starts with all 256 byte values and learns merge rules from a supplied text corpus. It can represent every UTF-8 string without an unknown-token ID.
 
-## Requirements
+```python
+from numi_swart import ByteBPETokenizer
 
-Python 3.10+ and PyTorch 2.2+. Install:
+tokenizer = ByteBPETokenizer()
+tokenizer.train(["def add(a, b): return a + b"] * 100, vocab_size=512)
+ids = tokenizer.encode("def add(a, b):")
+print(ids)
+print(tokenizer.decode(ids))
+tokenizer.save("tokenizer.json")
+```
+
+Tokenizer files are JSON and contain the ordered merge table. Train only on data you have permission to use.
+
+## 2. Persistent memory
+
+`MemoryStore` stores explicit memory records in a local SQLite database. It supports add, get, update, delete, list, category filtering and lexical relevance search. It has no network dependency and does not silently collect information.
+
+```python
+from numi_swart import MemoryStore
+
+with MemoryStore("numi_memory.sqlite3") as memory:
+    memory_id = memory.add("Numination uses Supabase for its Edge API", "architecture")
+    matches = memory.search("Where does the Edge API run?")
+    for item in matches:
+        print(item.id, item.category, item.content, item.score)
+```
+
+This first memory layer is transparent lexical retrieval, not semantic vector search. A later layer can add embeddings, consolidation, expiration and explicit memory policies without coupling those concerns to the tokenizer.
+
+## Install and test
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+pytest -q
+ruff check .
 ```
 
-## Quick start
+The core runtime uses only the Python standard library. Pytest and Ruff are development dependencies.
 
-Create a UTF-8 text corpus with enough content for both training and validation sequences:
+## Project principles
 
-```bash
-mkdir -p data
-python - <<'PY'
-from pathlib import Path
-Path("data/sample.txt").write_text(
-    ('def add(a, b):\\n    return a + b\\n\\n' * 100), encoding="utf-8"
-)
-PY
-```
-
-Run a short smoke training job (tiny model, not the medium preset):
-
-```bash
-numi-swart train --data data --output checkpoints/smoke --size tiny --steps 20 --batch-size 4
-```
-
-Generate:
-
-```bash
-numi-swart generate --checkpoint checkpoints/smoke/final.pt --prompt 'def hello' --max-new-tokens 40
-```
-
-Train the medium architecture only when adequate compute and a curated dataset are available:
-
-```bash
-numi-swart train --data /path/to/corpus --output checkpoints/medium --size medium
-```
-
-Training from scratch can be expensive. Start with a small, legally usable, high-quality dataset and measure validation loss before scaling. Do not put secrets, private repositories, personal data, or code without redistribution rights into a training corpus.
-
-## Commands
-
-- `numi-swart train`: train from random initialization.
-- `numi-swart generate`: sample text from a checkpoint.
-- `numi-swart evaluate`: calculate validation loss and perplexity.
-- `numi-swart model-info`: print the selected architecture and parameter count.
-
-## Data format
-
-The trainer reads UTF-8 `.txt` files recursively. It splits the combined text into train/validation segments, encodes UTF-8 bytes and packs fixed-length sequences. The simple split is intended for experiments; production training should use deduplicated, provenance-tracked, contamination-checked datasets and document-level splits.
-
-## Reproducibility
-
-Set `--seed` for deterministic data ordering and initialization where supported. Save the CLI arguments and dataset manifest alongside each training run. Checkpoints include model configuration, optimizer state, step and RNG seed.
+- Implement core components ourselves; do not wrap a pretrained tokenizer or model.
+- Keep memory local-first and explicit.
+- Keep training-data provenance separate from code licensing.
+- Add complexity only when the foundation has tests and measurable requirements.
 
 ## License
 
-Apache License 2.0. Dataset and dependency licenses remain separate; this license does not grant rights to third-party training data.
-
-## Roadmap
-
-1. Establish architecture and tests.
-2. Add dataset manifests, provenance checks and robust evaluation.
-3. Train a small baseline from scratch.
-4. Benchmark code completion and repository-level tasks.
-5. Scale model size only when compute and measured results justify it.
+Apache License 2.0. This license applies to the repository's code and documentation, not to external datasets or content later used for training.

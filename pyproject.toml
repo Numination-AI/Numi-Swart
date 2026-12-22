@@ -4,18 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "numi-swart"
-version = "0.1.0"
-description = "A decoder-only language model implemented from scratch for Numination."
+version = "0.2.0"
+description = "From-scratch tokenizer and persistent memory foundations for Numi-Swart."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-dependencies = ["torch>=2.2"]
+dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
-
-[project.scripts]
-numi-swart = "numi_swart.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["numi_swart*"]

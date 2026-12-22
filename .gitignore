@@ -4,8 +4,6 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
-checkpoints/
-data/
-*.pt
-*.pth
+*.sqlite3
+*.db
 .DS_Store
