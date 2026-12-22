@@ -1146,6 +1146,86 @@ mod tests {
         }));
     }
 
+    #[derive(Default)]
+    struct TestMemory {
+        saved: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl EpisodicMemory for TestMemory {
+        fn recall(
+            &self,
+            _query: &str,
+            _query_embedding: Option<&[f32]>,
+            _limit: usize,
+        ) -> Result<Vec<Evidence>, String> {
+            Ok(Vec::new())
+        }
+
+        fn remember_verified_lesson(&self, lesson: &str) -> Result<(), String> {
+            self.saved.borrow_mut().push(lesson.to_owned());
+            Ok(())
+        }
+    }
+
+    struct RejectingVerifier;
+
+    impl CompletionVerifier for RejectingVerifier {
+        fn verify(
+            &self,
+            _contract: &TaskContract,
+            _answer: &str,
+            _evidence: &[Evidence],
+        ) -> Verification {
+            Verification {
+                passed: false,
+                reasons: vec!["The answer was not verified".into()],
+                evidence_ids: vec![],
+            }
+        }
+    }
+
+    #[test]
+    fn stores_episodic_lessons_only_after_verification_passes() {
+        let successful_model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"The answer is supported",
+                "action":{"type":"final","answer":"The test returned 3.","evidence_ids":["user-context-1"]}
+            }).to_string()]),
+        };
+        let memory = TestMemory::default();
+        let successful = BrainRuntime.run(
+            &successful_model, &mut NoTools, &PassingVerifier, contract(),
+            Some(&memory), None, ReasoningBudget::default(),
+        ).expect("verified brain run");
+        assert_eq!(successful.status, BrainRunStatus::Completed);
+        assert_eq!(memory.saved.borrow().len(), 1);
+        assert!(successful.events.iter().any(|event| matches!(event, BrainEvent::LessonStored)));
+
+        let rejected_model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"Submit for verification",
+                "action":{"type":"final","answer":"Possibly incorrect answer.","evidence_ids":["user-context-1"]}
+            }).to_string()]),
+        };
+        let rejected_memory = TestMemory::default();
+        let mut budget = ReasoningBudget::default();
+        budget.max_cycles = 1;
+        let rejected = BrainRuntime.run(
+            &rejected_model, &mut NoTools, &RejectingVerifier, contract(),
+            Some(&rejected_memory), None, budget,
+        ).expect("rejected brain run");
+        assert!(rejected_memory.saved.borrow().is_empty());
+        assert!(!rejected.events.iter().any(|event| matches!(event, BrainEvent::LessonStored)));
+    }
+
     #[test]
     fn accepts_only_observation_claims_with_known_evidence() {
         let model = MockModel {
