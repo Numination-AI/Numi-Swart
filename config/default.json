@@ -9,9 +9,9 @@
   },
   "model": {
     "architecture": "decoder_only_transformer",
-    "provider": "huggingface",
-    "repository": "Chikng/Numi-Swart",
-    "revision": "main",
+    "provider": "local",
+    "repository": "local-checkpoint",
+    "revision": "local",
     "weights_dir": "./assets/models",
     "max_context_tokens": 2048
   },
