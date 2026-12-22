@@ -73,8 +73,11 @@ pub fn validate_claims(
         let mut reason = None;
         if claim.id.trim().is_empty() || claim.statement.trim().is_empty() {
             reason = Some("Claim ID and statement must not be empty.");
-        } else if claim.statement.chars().count() > MAX_CLAIM_CHARS {
-            reason = Some("Claim statement exceeds the configured character limit.");
+        } else if claim.statement.chars().count() > MAX_CLAIM_CHARS
+            || claim.evidence_for.len() > 32
+            || claim.evidence_against.len() > 32
+        {
+            reason = Some("Claim statement or evidence references exceed configured limits.");
         } else if !seen.insert(claim.id.as_str()) {
             reason = Some("Claim IDs must be unique within a turn.");
         } else if !claim.confidence.is_finite() || !(0.0..=1.0).contains(&claim.confidence) {
