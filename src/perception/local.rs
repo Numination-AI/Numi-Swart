@@ -99,7 +99,7 @@ impl PerceptionBackend for LocalPerceptionBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalPerceptionBackend, LocalPerceptionModel};
+    use super::{LocalPerceptionBackend, LocalPerceptionModel, PerceptionBackend};
     use crate::perception::{Input, Modality, Observation, ObservationKind, PerceptionResult};
     use std::sync::Arc;
 
