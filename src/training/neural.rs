@@ -208,7 +208,7 @@ pub fn train_from_jsonl(
         }
     }
 
-    let varmap = VarMap::new();
+    let mut varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
     let model = ScratchByteTransformer::new(vb, config.model.clone())?;
 
