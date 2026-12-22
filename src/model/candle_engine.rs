@@ -330,3 +330,42 @@ fn indexed_shard_names(index_path: &Path) -> Result<Vec<String>, InferenceError>
 fn backend_error(message: impl std::fmt::Display) -> InferenceError {
     InferenceError::Backend(message.to_string())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shard_index_returns_unique_sorted_filenames() {
+        let directory = tempfile::tempdir().unwrap();
+        let index_path = directory.path().join("model.safetensors.index.json");
+        fs::write(
+            &index_path,
+            r#"{"weight_map":{"a":"model-00002-of-00002.safetensors","b":"model-00001-of-00002.safetensors","c":"model-00002-of-00002.safetensors"}}"#,
+        )
+        .unwrap();
+
+        let names = indexed_shard_names(&index_path).unwrap();
+        assert_eq!(
+            names,
+            vec![
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors"
+            ]
+        );
+    }
+
+    #[test]
+    fn shard_index_rejects_path_traversal() {
+        let directory = tempfile::tempdir().unwrap();
+        let index_path = directory.path().join("model.safetensors.index.json");
+        fs::write(
+            &index_path,
+            r#"{"weight_map":{"a":"../outside.safetensors"}}"#,
+        )
+        .unwrap();
+
+        assert!(indexed_shard_names(&index_path).is_err());
+    }
+}
