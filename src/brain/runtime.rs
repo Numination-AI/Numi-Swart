@@ -41,6 +41,7 @@ pub struct ReasoningBudget {
     pub max_model_calls: usize,
     pub max_tool_calls: usize,
     pub max_tokens_per_call: usize,
+    pub max_context_tokens: usize,
     pub max_total_generated_tokens: usize,
     pub max_evidence_items: usize,
 }
@@ -52,6 +53,7 @@ impl Default for ReasoningBudget {
             max_model_calls: 8,
             max_tool_calls: 6,
             max_tokens_per_call: 1_536,
+            max_context_tokens: 2_048,
             max_total_generated_tokens: 8_192,
             max_evidence_items: 128,
         }
@@ -63,6 +65,7 @@ impl ReasoningBudget {
         if self.max_cycles == 0
             || self.max_model_calls == 0
             || self.max_tokens_per_call == 0
+            || self.max_context_tokens == 0
             || self.max_total_generated_tokens == 0
             || self.max_evidence_items == 0
         {
@@ -79,7 +82,7 @@ pub struct GeneratedText {
 }
 
 pub trait BrainGenerator {
-    fn generate(&self, prompt: &str, max_new_tokens: usize)
+    fn generate(&self, prompt: &str, max_input_tokens: usize, max_new_tokens: usize)
         -> Result<GeneratedText, String>;
 }
 
@@ -100,10 +103,17 @@ impl<B: GenerationBackend> BrainGenerator for LocalBrainGenerator<B> {
     fn generate(
         &self,
         prompt: &str,
+        max_input_tokens: usize,
         max_new_tokens: usize,
     ) -> Result<GeneratedText, String> {
         let input_ids = self.tokenizer.encode(prompt)
             .map_err(|error| error.to_string())?;
+        if input_ids.len() > max_input_tokens {
+            return Err(format!(
+                "reasoning prompt needs {} tokens but the context budget is {}",
+                input_ids.len(), max_input_tokens
+            ));
+        }
         let output_ids = self.backend.generate(&input_ids, max_new_tokens)
             .map_err(|error| error.to_string())?;
         let generated_tokens = output_ids.len();
@@ -163,8 +173,17 @@ impl EpisodicMemory for MemoryStoreAdapter<'_> {
 pub trait ToolExecutor {
     fn available_tools(&self) -> Vec<ToolSpec>;
 
-    /// Implementations must validate argument schemas and enforce their own
-    /// permissions. The model never receives direct shell or filesystem access.
+    /// Enforce task scope, user permissions and argument-level policy before execution.
+    fn authorize(
+        &self,
+        contract: &TaskContract,
+        tool: &ToolSpec,
+        purpose: &str,
+        arguments: &Value,
+    ) -> Result<(), String>;
+
+    /// Implementations must validate argument schemas again and enforce permissions.
+    /// The model never receives direct shell or filesystem access.
     fn execute(&mut self, name: &str, arguments: Value) -> Result<Value, String>;
 }
 
@@ -352,7 +371,7 @@ impl BrainRuntime {
             if call_limit == 0 { break; }
 
             let prompt = self.build_prompt(&report, tools.available_tools())?;
-            let generated = match model.generate(&prompt, call_limit) {
+            let generated = match model.generate(&prompt, budget.max_context_tokens, call_limit) {
                 Ok(output) => output,
                 Err(error) => {
                     report.events.push(BrainEvent::ModelOutputRejected {
@@ -390,13 +409,22 @@ impl BrainRuntime {
             });
 
             match turn.action {
-                BrainAction::CallTool { name, arguments, purpose: _ } => {
+                BrainAction::CallTool { name, arguments, purpose } => {
                     let catalog = tools.available_tools();
                     let Some(spec) = catalog.iter().find(|item| item.name == name) else {
                         let reason = format!("Tool '{name}' is not in the allowed tool catalog.");
                         self.add_tool_failure(&mut report, &name, reason.clone(), budget.max_evidence_items);
                         continue;
                     };
+                    if let Err(reason) = tools.authorize(
+                        &report.contract, spec, &purpose, &arguments
+                    ) {
+                        self.add_tool_failure(
+                            &mut report, &name, format!("Tool authorization denied: {reason}"),
+                            budget.max_evidence_items,
+                        );
+                        continue;
+                    }
                     if spec.requires_confirmation {
                         report.status = BrainRunStatus::NeedsApproval;
                         report.pending_approval = Some(format!(
@@ -611,7 +639,7 @@ mod tests {
     }
 
     impl BrainGenerator for MockModel {
-        fn generate(&self, _prompt: &str, max_new_tokens: usize) -> Result<GeneratedText, String> {
+        fn generate(&self, _prompt: &str, _max_input_tokens: usize, max_new_tokens: usize) -> Result<GeneratedText, String> {
             let output = self.outputs.borrow_mut().remove(0);
             Ok(GeneratedText {
                 text: output,
@@ -625,6 +653,9 @@ mod tests {
 
     impl ToolExecutor for NoTools {
         fn available_tools(&self) -> Vec<ToolSpec> { Vec::new() }
+        fn authorize(&self, _contract: &TaskContract, _tool: &ToolSpec, _purpose: &str, _arguments: &Value) -> Result<(), String> {
+            Err("no tools are registered".into())
+        }
         fn execute(&mut self, _name: &str, _arguments: Value) -> Result<Value, String> {
             Err("no tools are registered".into())
         }
@@ -720,6 +751,7 @@ mod tests {
                     requires_confirmation: true,
                 }]
             }
+            fn authorize(&self, _contract: &TaskContract, _tool: &ToolSpec, _purpose: &str, _arguments: &Value) -> Result<(), String> { Ok(()) }
             fn execute(&mut self, _name: &str, _arguments: Value) -> Result<Value, String> {
                 panic!("approval-gated tool must not execute");
             }
@@ -741,6 +773,63 @@ mod tests {
         ).expect("brain run");
         assert_eq!(report.status, BrainRunStatus::NeedsApproval);
         assert_eq!(report.tool_calls, 0);
+    }
+
+    #[test]
+    fn denied_tool_never_reaches_execution() {
+        struct DeniedTool;
+        impl ToolExecutor for DeniedTool {
+            fn available_tools(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name: "write_file".into(),
+                    description: "Write a project file".into(),
+                    requires_confirmation: false,
+                }]
+            }
+            fn authorize(
+                &self,
+                _contract: &TaskContract,
+                _tool: &ToolSpec,
+                _purpose: &str,
+                _arguments: &Value,
+            ) -> Result<(), String> {
+                Err("outside the task's permitted scope".into())
+            }
+            fn execute(&mut self, _name: &str, _arguments: Value) -> Result<Value, String> {
+                panic!("a denied tool must never execute");
+            }
+        }
+
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![
+                json!({
+                    "intent_summary":"Inspect the requested result",
+                    "subgoals":[],
+                    "hypotheses":[],
+                    "unknowns":[],
+                    "decision_summary":"The proposed write is not authorized",
+                    "action":{"type":"call_tool","name":"write_file","arguments":{},"purpose":"write a file"}
+                }).to_string(),
+                json!({
+                    "intent_summary":"No write was performed",
+                    "subgoals":[],
+                    "hypotheses":[],
+                    "unknowns":[],
+                    "decision_summary":"Report the permission boundary",
+                    "action":{"type":"final","answer":"The tool was blocked by its scope policy.","evidence_ids":["user-context-1"]}
+                }).to_string()
+            ]),
+        };
+        let report = BrainRuntime.run(
+            &model, &mut DeniedTool, &PassingVerifier, contract(), None, None,
+            ReasoningBudget::default(),
+        ).expect("brain run");
+        assert_eq!(report.tool_calls, 0);
+        assert!(report.events.iter().any(|event| matches!(
+            event, BrainEvent::ToolRejected { name, reason }
+                if name == "write_file" && reason.contains("authorization denied")
+        )));
+        assert_eq!(report.status, BrainRunStatus::Completed);
     }
 
     #[test]
