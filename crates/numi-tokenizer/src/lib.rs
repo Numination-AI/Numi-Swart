@@ -8,7 +8,7 @@ pub mod trainer;
 use std::path::Path;
 
 use thiserror::Error;
-use tokenizers::Tokenizer;
+use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 
 #[derive(Debug, Error)]
 pub enum TokenizerError {
@@ -32,21 +32,26 @@ impl UnigramTokenizer {
         let source = std::fs::read_to_string(path)?;
         validate_unigram_document(&source)?;
         let inner =
-            Tokenizer::from_file(path).map_err(|error| TokenizerError::Backend(error.to_string()))?;
+            tokenizers::from_file(path).map_err(|error| TokenizerError::Backend(error.to_string()))?;
         Ok(Self { inner })
     }
 
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, TokenizerError> {
-        let encoding = self
+        let encodings = self
             .inner
-            .encode(text, true)
+            .encode(text, &EncodeOptions::default())
+            .wait()
             .map_err(|error| TokenizerError::Backend(error.to_string()))?;
-        Ok(encoding.get_ids().to_vec())
+
+        let Some(encoding) = encodings.first() else {
+            return Ok(Vec::new());
+        };
+        Ok(encoding.ids().to_vec())
     }
 
     pub fn decode(&self, token_ids: &[u32]) -> Result<String, TokenizerError> {
         self.inner
-            .decode(token_ids, true)
+            .decode(token_ids, &DecodeOptions::default())
             .map_err(|error| TokenizerError::Backend(error.to_string()))
     }
 

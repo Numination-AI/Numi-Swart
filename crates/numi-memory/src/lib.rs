@@ -18,6 +18,8 @@ pub enum MemoryError {
     Io(#[from] std::io::Error),
     #[error("embedding contains a non-finite value")]
     InvalidEmbedding,
+    #[error("lexical and vector weights must be non-negative and sum to 1")]
+    InvalidWeights,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +48,15 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, MemoryError> {
+        Self::open_with_weights(path, 0.45, 0.55)
+    }
+
+    pub fn open_with_weights(
+        path: impl AsRef<Path>,
+        lexical_weight: f32,
+        vector_weight: f32,
+    ) -> Result<Self, MemoryError> {
+        validate_weights(lexical_weight, vector_weight)?;
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -53,14 +64,30 @@ impl MemoryStore {
             }
         }
         let connection = Connection::open(path)?;
-        Self::from_connection(connection)
+        Self::from_connection(connection, lexical_weight, vector_weight)
     }
 
     pub fn in_memory() -> Result<Self, MemoryError> {
-        Self::from_connection(Connection::open_in_memory()?)
+        Self::in_memory_with_weights(0.45, 0.55)
     }
 
-    fn from_connection(connection: Connection) -> Result<Self, MemoryError> {
+    pub fn in_memory_with_weights(
+        lexical_weight: f32,
+        vector_weight: f32,
+    ) -> Result<Self, MemoryError> {
+        validate_weights(lexical_weight, vector_weight)?;
+        Self::from_connection(
+            Connection::open_in_memory()?,
+            lexical_weight,
+            vector_weight,
+        )
+    }
+
+    fn from_connection(
+        connection: Connection,
+        lexical_weight: f32,
+        vector_weight: f32,
+    ) -> Result<Self, MemoryError> {
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS memories (
@@ -79,8 +106,8 @@ impl MemoryStore {
 
         Ok(Self {
             connection,
-            lexical_weight: 0.45,
-            vector_weight: 0.55,
+            lexical_weight,
+            vector_weight,
         })
     }
 
@@ -202,6 +229,18 @@ impl MemoryStore {
     }
 }
 
+fn validate_weights(lexical: f32, vector: f32) -> Result<(), MemoryError> {
+    if !lexical.is_finite()
+        || !vector.is_finite()
+        || lexical < 0.0
+        || vector < 0.0
+        || (lexical + vector - 1.0).abs() > 0.001
+    {
+        return Err(MemoryError::InvalidWeights);
+    }
+    Ok(())
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -319,5 +358,11 @@ mod tests {
         let store = MemoryStore::in_memory().expect("memory store");
         let result = store.remember("bad vector", "test", Some(&[f32::NAN]));
         assert!(matches!(result, Err(MemoryError::InvalidEmbedding)));
+    }
+
+    #[test]
+    fn rejects_invalid_ranking_weights() {
+        assert!(MemoryStore::in_memory_with_weights(0.7, 0.7).is_err());
+        assert!(MemoryStore::in_memory_with_weights(0.4, 0.6).is_ok());
     }
 }
