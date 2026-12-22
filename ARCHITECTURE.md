@@ -167,6 +167,13 @@ green-car retries. The generated JSONL is a supervised fine-tuning dataset;
 an optimizer-backed fine-tuning loop and held-out benchmark remain separate
 work.
 
+The held-out store ethics examination is documented in
+[docs/STORE_ETHICS_EXAM.md](docs/STORE_ETHICS_EXAM.md). It evaluates local
+checkpoint decisions on 12 fictional retail scenarios. Its answer key is
+excluded from model prompts, and exam cases are kept separate from SFT examples.
+The score measures benchmark decisions and declared principles, not human
+morality or guaranteed real-world behavior.
+
 ## Local inference
 
 The Candle backend currently supports LLaMA-compatible decoder checkpoints
