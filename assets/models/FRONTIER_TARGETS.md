@@ -78,15 +78,18 @@ those reference models as loaded Numi-Swart backends.
 
 ## Current implementation status
 
-Implemented in Rust:
+Numi-Swart perception is local-only. Image and screen inputs are decoded
+in-process and return measured dimensions, RGB statistics, dominant colors,
+brightness, contrast, and a spatial color grid.
 
-- Local PNG/JPEG/WebP decoding and bounded pixel sampling.
-- Image width/height, average RGB/hex color, dominant palette, luminance,
-  contrast, and a 4x4 color grid.
-- Optional Qwen3-VL semantic inference through Hugging Face Inference Providers.
-- Structured object/spatial output validation and Brain evidence export.
-- POST /v1/perception/image API route.
+The perception router accepts locally loaded Rust model implementations for
+each modality. A model loads its weights from disk and registers in-process.
+There is no hosted inference client, remote API fallback, credential, or
+automatic model download.
 
-Still pending: video/audio inference, OCR-specific post-processing, speech
-recognition, and live device capture. The corresponding input contracts do not
-mean those runtime capabilities are already implemented.
+Object detection, semantic OCR, chart/table understanding, speech recognition,
+acoustic-event classification, full video decoding, and complete local
+multimodal neural encoders still require their corresponding local model
+implementations. Until a model is loaded, unsupported modalities fail clearly
+instead of sending user content to a remote service or pretending pixel
+statistics are semantic understanding.
