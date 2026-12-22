@@ -223,7 +223,11 @@ fn split_documents(
             validation_groups.insert(*group);
         }
     }
-    if validation_groups.len() == groups.len() && groups.len() > 1 {
+    if validation_groups.len() == groups.len() && groups.len() == 1 {
+        // A single conversation cannot be split without leakage or an empty
+        // training set; keep it in training and report validation as unavailable.
+        validation_groups.clear();
+    } else if validation_groups.len() == groups.len() && groups.len() > 1 {
         let group_to_keep_for_training = validation_groups.iter().next_back().copied();
         if let Some(group) = group_to_keep_for_training {
             validation_groups.remove(&group);
@@ -630,6 +634,18 @@ mod tests {
             assert!(!train_a.iter().any(|training| training.fingerprint() == validation.fingerprint()));
             assert!(!train_a.iter().any(|training| training.group_id == validation.group_id));
         }
+    }
+
+    #[test]
+    fn single_conversation_stays_in_training_when_validation_is_requested() {
+        let docs = [TrainingDocument::assistant(
+            "user: explain\\nassistant: ".to_owned(),
+            "answer".to_owned(),
+            7,
+        )];
+        let (training, validation) = split_documents(&docs, 10);
+        assert_eq!(training.len(), 1);
+        assert!(validation.is_empty());
     }
 
     #[test]
