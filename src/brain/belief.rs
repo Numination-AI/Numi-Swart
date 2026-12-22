@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -39,9 +41,10 @@ impl Hypothesis {
     }
 
     pub fn references_known_evidence(&self, evidence: &[Evidence]) -> bool {
-        self.evidence_for.iter()
-            .chain(self.evidence_against.iter())
-            .all(|id| evidence.iter().any(|item| item.id == *id))
+        !self.evidence_for.is_empty()
+            && self.evidence_for.iter()
+                .chain(self.evidence_against.iter())
+                .all(|id| evidence.iter().any(|item| item.id == *id))
     }
 }
 
@@ -61,8 +64,13 @@ impl BeliefState {
     }
 
     pub fn replace_hypotheses(&mut self, hypotheses: Vec<Hypothesis>) {
+        let mut seen = HashSet::new();
         self.hypotheses = hypotheses.into_iter()
-            .filter(|item| item.is_valid() && item.references_known_evidence(&self.evidence))
+            .filter(|item| {
+                item.is_valid()
+                    && item.references_known_evidence(&self.evidence)
+                    && seen.insert(item.id.clone())
+            })
             .collect();
     }
 }
@@ -97,6 +105,25 @@ mod tests {
             },
         ]);
         assert_eq!(state.hypotheses.len(), 1);
+    }
+
+    #[test]
+    fn rejects_hypotheses_without_supporting_evidence() {
+        let mut state = BeliefState::default();
+        state.add_evidence(Evidence {
+            id: "e1".into(),
+            content: "Observed output".into(),
+            source: "test".into(),
+            kind: EvidenceKind::ToolObservation,
+        });
+        state.replace_hypotheses(vec![Hypothesis {
+            id: "unsupported".into(),
+            statement: "Unsupported statement".into(),
+            confidence: 0.8,
+            evidence_for: vec![],
+            evidence_against: vec![],
+        }]);
+        assert!(state.hypotheses.is_empty());
     }
 
     #[test]
