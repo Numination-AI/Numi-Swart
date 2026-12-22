@@ -7,7 +7,13 @@ use tokenizers::{
     AddedToken, Tokenizer,
     models::unigram::{Unigram, UnigramTrainer},
     pre_tokenizers::metaspace::{Metaspace, PrependScheme},
+    tokenizer::{
+        DecoderWrapper, NormalizerWrapper, PostProcessorWrapper, PreTokenizerWrapper,
+        TokenizerImpl,
+    },
 };
+
+pub mod trainer;
 
 use crate::trainer::UnigramTrainingConfig;
 
@@ -88,7 +94,13 @@ impl UnigramTokenizer {
             .build()
             .map_err(|error| TokenizerError::Backend(error.to_string()))?;
 
-        let mut inner = Tokenizer::new(Unigram::default());
+        let mut inner = TokenizerImpl::<
+            Unigram,
+            NormalizerWrapper,
+            PreTokenizerWrapper,
+            PostProcessorWrapper,
+            DecoderWrapper,
+        >::new(Unigram::default());
         let metaspace = Metaspace::new('▁', PrependScheme::Never, true);
         inner.with_pre_tokenizer(Some(metaspace.clone()));
         inner.with_decoder(Some(metaspace));
@@ -96,7 +108,7 @@ impl UnigramTokenizer {
             .train(&mut trainer, corpus.iter())
             .map_err(|error| TokenizerError::Backend(error.to_string()))?;
 
-        Self::from_inner(inner, true)
+        Self::from_inner(Tokenizer::from(inner), true)
     }
 
     fn from_inner(
