@@ -224,8 +224,9 @@ fn split_documents(
         }
     }
     if validation_groups.len() == groups.len() && groups.len() > 1 {
-        if let Some(group) = validation_groups.iter().next_back() {
-            validation_groups.remove(group);
+        let group_to_keep_for_training = validation_groups.iter().next_back().copied();
+        if let Some(group) = group_to_keep_for_training {
+            validation_groups.remove(&group);
         }
     }
 
@@ -568,7 +569,7 @@ mod tests {
     };
     use crate::model::scratch::{ScratchModelConfig, encode_bytes};
     use candle_core::Device;
-    use std::{fs, io::Write, path::PathBuf};
+    use std::{fs, io::Write};
 
     #[test]
     fn builds_shifted_next_token_targets_for_plain_text() {
