@@ -22,6 +22,7 @@ use super::{
     belief::{BeliefState, Evidence, EvidenceKind, Hypothesis},
     epistemics::{validate_claims, EpistemicClaim},
     intent::TaskContract,
+    planner::Plan,
     reasoning::{Candidate, ReasoningConstraints, ReasoningEngine, ReasoningMode, ReasoningRequest},
 };
 
@@ -324,6 +325,8 @@ pub struct BrainRunReport {
     pub contract: TaskContract,
     pub intent_summary: String,
     pub subgoals: Vec<String>,
+    /// Structured plan selected or derived for the current task.
+    pub plan: Plan,
     pub beliefs: BeliefState,
     /// Accepted observations and predictions with traceable evidence provenance.
     pub claims: Vec<EpistemicClaim>,
@@ -455,6 +458,7 @@ impl BrainRuntime {
             contract,
             intent_summary: String::new(),
             subgoals: Vec::new(),
+            plan: Plan::default(),
             beliefs,
             claims: Vec::new(),
             final_answer: None,
@@ -583,7 +587,7 @@ impl BrainRuntime {
                 summary: truncate(&turn.decision_summary, 500),
             });
 
-            let (next_action, ranking) = match self.select_action(
+            let (next_action, ranking, plan) = match self.select_action(
                 &turn, &report.contract, &report.beliefs.evidence
             ) {
                 Ok(selection) => selection,
@@ -593,6 +597,7 @@ impl BrainRuntime {
                     continue;
                 }
             };
+            report.plan = plan;
             if let Some((candidate_id, score)) = ranking {
                 report.events.push(BrainEvent::ActionRanked { candidate_id, score });
             }
@@ -749,9 +754,14 @@ impl BrainRuntime {
         turn: &BrainTurn,
         contract: &TaskContract,
         evidence: &[Evidence],
-    ) -> Result<(BrainAction, Option<(String, f32)>), String> {
+    ) -> Result<(BrainAction, Option<(String, f32)>, Plan), String> {
         if turn.alternatives.is_empty() {
-            return Ok((turn.action.clone(), None));
+            let plan = Plan::from_steps(
+                contract.objective.clone(),
+                turn.subgoals.clone(),
+                24,
+            );
+            return Ok((turn.action.clone(), None, plan));
         }
 
         let mut ids = std::collections::BTreeSet::new();
@@ -805,9 +815,10 @@ impl BrainRuntime {
         let decision = result.decision.ok_or_else(|| {
             "No action alternative passed validation. The model must propose finite scores from 0 to 1.".to_owned()
         })?;
+        let plan = result.plan;
         let action = serde_json::from_str::<BrainAction>(&decision.action)
             .map_err(|error| format!("The selected action was not valid: {error}"))?;
-        Ok((action, Some((decision.candidate_id, decision.score))))
+        Ok((action, Some((decision.candidate_id, decision.score)), plan))
     }
 
     fn build_budgeted_prompt<G: BrainGenerator>(
@@ -907,6 +918,7 @@ impl BrainRuntime {
                 "intent_summary": truncate(&report.intent_summary, 500),
                 "subgoals": report.subgoals.iter().take(state_limit)
                     .map(|item| truncate(item, state_chars)).collect::<Vec<_>>(),
+                "plan": report.plan,
                 "hypotheses": hypotheses,
                 "unknowns": report.beliefs.unknowns.iter().take(state_limit)
                     .map(|item| truncate(item, state_chars)).collect::<Vec<_>>(),
@@ -1203,6 +1215,7 @@ mod tests {
             contract: task,
             intent_summary: String::new(),
             subgoals: Vec::new(),
+            plan: Plan::default(),
             beliefs,
             claims: Vec::new(),
             final_answer: None,
@@ -1403,6 +1416,9 @@ mod tests {
         ).expect("brain run");
         assert_eq!(report.status, BrainRunStatus::Completed);
         assert!(report.final_answer.is_some());
+        assert_eq!(report.plan.objective, "Explain the result");
+        assert_eq!(report.plan.steps.len(), 1);
+        assert_eq!(report.plan.steps[0].description, "Identify the output");
     }
 
     #[test]
@@ -1500,7 +1516,7 @@ mod tests {
                         "cost":0.1,
                         "risk":0.05,
                         "evidence_strength":1.0,
-                        "steps":[],
+                        "steps":["Compare the two supported strategies","Verify the chosen answer against the evidence"],
                         "evidence_ids":["user-context-1"]
                     }
                 ]
@@ -1511,6 +1527,8 @@ mod tests {
             ReasoningBudget::default(),
         ).expect("brain run");
         assert_eq!(report.final_answer.as_deref(), Some("Selected answer"));
+        assert_eq!(report.plan.steps.len(), 2);
+        assert_eq!(report.plan.steps[0].description, "Compare the two supported strategies");
         assert!(report.events.iter().any(|event| matches!(
             event, BrainEvent::ActionRanked { candidate_id, .. } if candidate_id == "strong"
         )));
