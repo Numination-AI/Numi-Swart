@@ -10,7 +10,7 @@ use crate::{
     config::AppConfig,
     perception::{
         ImageInput, Input, LocalPerceptionBackend, MediaPayload, Modality, PerceptionError,
-        PerceptionBackend, PerceptionPipeline, PerceptionResult,
+        PerceptionPipeline, PerceptionResult,
     },
 };
 
