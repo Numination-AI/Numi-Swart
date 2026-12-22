@@ -1,6 +1,7 @@
 //! Rust application core for Numi-Swart.
 
 pub mod brain;
+pub mod coder;
 pub mod config;
 pub mod core;
 pub mod model;
