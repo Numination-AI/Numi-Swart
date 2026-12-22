@@ -74,8 +74,10 @@ does not call hosted inference APIs and does not download weights.
 - `src/core`: minimal message and conversation-context primitives.
 - `src/api`: Axum health, model metadata, and local image-perception routes.
   Brain/chat endpoints and SSE streaming are not yet exposed by this API.
-- `src/training`: Rust-native training environment components. This is not
-  yet a complete end-to-end pretraining pipeline.
+- `src/training`: deterministic closed-curve replay environment with red-car
+  failure demonstrations, a green replay learner, failure diagnoses, bounded
+  metrics, and ChatML-style JSONL supervised examples. It prepares data; it
+  does not update model weights or constitute neural fine-tuning yet.
 
 ## Brain and Reasoning
 
@@ -155,6 +157,15 @@ structured observation -> short-lived session -> Brain evidence pipeline.
 - PerceptionSession retains bounded summaries and observations, not raw media
   bytes. `brain_adapter` converts accepted observations to source-labelled
   `EvidenceKind::PerceptionObservation` records.
+
+## Training
+
+The initial closed-curve curriculum is documented in
+[docs/CLOSED_CURVE_TRAINING.md](docs/CLOSED_CURVE_TRAINING.md). It generates
+reproducible demonstrations and correction targets from red-car failures and
+green-car retries. The generated JSONL is a supervised fine-tuning dataset;
+an optimizer-backed fine-tuning loop and held-out benchmark remain separate
+work.
 
 ## Local inference
 
