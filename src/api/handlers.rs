@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::AppConfig,
     perception::{
-        HybridImageBackend, ImageInput, Input, MediaPayload, Modality, PerceptionError,
+        ImageInput, Input, LocalPerceptionBackend, MediaPayload, Modality, PerceptionError,
         PerceptionPipeline, PerceptionResult,
     },
 };
@@ -40,7 +40,6 @@ pub struct ImagePerceptionRequest {
     pub mime_type: String,
     /// Standard base64-encoded image bytes (without a data: URL prefix).
     pub image_base64: String,
-    pub question: Option<String>,
     pub alt_text: Option<String>,
 }
 
@@ -66,7 +65,7 @@ pub async fn list_models(State(config): State<AppConfig>) -> Json<ModelListRespo
 }
 
 /// Analyze one user-supplied image. Pixel measurements run locally; semantic
-/// object/scene analysis is attempted only when HF_TOKEN is configured.
+/// semantic analysis is performed only by explicitly registered local models.
 pub async fn analyze_image(
     State(config): State<AppConfig>,
     Json(request): Json<ImagePerceptionRequest>,
@@ -88,8 +87,7 @@ pub async fn analyze_image(
     }
 
     let max_text = config.perception.limits.max_text_bytes;
-    if request.question.as_ref().is_some_and(|value| value.len() > max_text)
-        || request.alt_text.as_ref().is_some_and(|value| value.len() > max_text)
+    if request.alt_text.as_ref().is_some_and(|value| value.len() > max_text)
     {
         return Err(api_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -108,11 +106,7 @@ pub async fn analyze_image(
     }
 
     let mime_type = request.mime_type;
-    let question = request.question.unwrap_or_default();
     let alt_text = request.alt_text;
-    let hf_token = std::env::var("HF_TOKEN").ok();
-    let model = std::env::var("NUMI_VISION_MODEL")
-        .unwrap_or_else(|_| "Qwen/Qwen3-VL-8B-Instruct:parasail".to_owned());
     let perception_config = config.perception;
     let max_image_pixels = perception_config.limits.max_image_pixels;
 
@@ -122,12 +116,8 @@ pub async fn analyze_image(
             captured_at_ms: None,
             alt_text,
         });
-        let backend = HybridImageBackend::new(
-            hf_token,
-            model,
-            question,
-            max_image_pixels,
-        );
+        let backend = LocalPerceptionBackend::new(max_image_pixels)
+            .map_err(PerceptionError::Backend)?;
         PerceptionPipeline::new(backend, perception_config).process(&input)
     })
     .await

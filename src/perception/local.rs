@@ -1,134 +1,142 @@
+use std::sync::Arc;
+
 use super::{
     image_analysis::analyze_image,
     input::{Input, MediaPayload},
-    observation::{PerceptionResult},
+    observation::{Modality, PerceptionResult},
     pipeline::PerceptionBackend,
 };
 
-/// Combines exact local pixel statistics with optional hosted semantic vision.
-/// If no inference token is configured, it remains useful for colors and image
-/// dimensions but explicitly reports that object recognition was not performed.
-pub struct HybridImageBackend {
-    model: String,
-    question: String,
-    max_image_pixels: u64,
-    #[cfg(feature = "hf-vision")]
-    remote: Option<super::huggingface::HuggingFaceVisionBackend>,
-    #[cfg(feature = "hf-vision")]
-    remote_init_error: Option<String>,
+/// Contract for a locally loaded multimodal model. Implementations load weights
+/// from disk and perform inference in-process.
+pub trait LocalPerceptionModel: Send + Sync {
+    fn model_id(&self) -> &str;
+    fn supports(&self, modality: Modality) -> bool;
+    fn analyze(&self, input: &Input) -> Result<PerceptionResult, String>;
 }
 
-impl HybridImageBackend {
-    pub fn new(
-        token: Option<String>,
-        model: impl Into<String>,
-        question: impl Into<String>,
-        max_image_pixels: u64,
-    ) -> Self {
-        let model = model.into();
-        let question = question.into();
-        #[cfg(feature = "hf-vision")]
-        let (remote, remote_init_error) = match token.filter(|value| !value.trim().is_empty()) {
-            Some(token) => match super::huggingface::HuggingFaceVisionBackend::new(
-                token,
-                model.clone(),
-                question.clone(),
-            ) {
-                Ok(backend) => (Some(backend), None),
-                Err(error) => (None, Some(error)),
-            },
-            None => (None, None),
-        };
-        #[cfg(not(feature = "hf-vision"))]
-        let _ = token;
+/// Local pixel analyzer. It measures decoded pixels but never invents semantic labels.
+pub struct LocalImageBackend { max_image_pixels: u64 }
 
-        Self {
-            model,
-            question,
-            max_image_pixels,
-            #[cfg(feature = "hf-vision")]
-            remote,
-            #[cfg(feature = "hf-vision")]
-            remote_init_error,
+impl LocalImageBackend {
+    pub fn new(max_image_pixels: u64) -> Result<Self, String> {
+        if max_image_pixels == 0 {
+            return Err("maximum image pixel count must be greater than zero".into());
         }
+        Ok(Self { max_image_pixels })
     }
 
     fn media(input: &Input) -> Result<&MediaPayload, String> {
         match input {
             Input::Image(image) => Ok(&image.media),
             Input::Screen(screen) => Ok(&screen.image),
-            _ => Err("local visual analysis accepts an image or screen capture".into()),
+            _ => Err("local pixel analysis accepts only images and screen captures".into()),
         }
     }
 }
 
-impl PerceptionBackend for HybridImageBackend {
+impl PerceptionBackend for LocalImageBackend {
     fn analyze(&self, input: &Input) -> Result<PerceptionResult, String> {
-        let media = Self::media(input)?;
-        let visual = analyze_image(media, self.max_image_pixels)?;
-        let palette = visual
-            .dominant_colors
-            .iter()
-            .take(4)
+        let visual = analyze_image(Self::media(input)?, self.max_image_pixels)?;
+        let palette = visual.dominant_colors.iter().take(4)
             .map(|color| format!("{} ({:.0}%)", color.hex, color.share * 100.0))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut local_result = PerceptionResult {
+            .collect::<Vec<_>>().join(", ");
+        Ok(PerceptionResult {
             modality: input.modality(),
             summary: format!(
-                "Decoded image: {}x{} pixels. Average color {}. Dominant palette: {}. \
-                 Brightness {:.2}; contrast {:.2}.",
-                visual.width,
-                visual.height,
-                visual.average_hex,
+                "Local pixel analysis: {}x{} pixels. Average color {}; dominant palette: {}. Brightness {:.2}; contrast {:.2}.",
+                visual.width, visual.height, visual.average_hex,
                 if palette.is_empty() { "not available" } else { &palette },
-                visual.brightness,
-                visual.contrast
+                visual.brightness, visual.contrast
             ),
             observations: Vec::new(),
             spatial_relations: Vec::new(),
             timeline: Vec::new(),
-            warnings: Vec::new(),
+            warnings: vec!["Only decoded pixel measurements were performed. No local semantic vision checkpoint is loaded, so object recognition and OCR are not claimed.".into()],
             visual: Some(visual),
-        };
-
-        #[cfg(feature = "hf-vision")]
-        {
-            if let Some(backend) = &self.remote {
-                match backend.analyze(input) {
-                    Ok(mut semantic) => {
-                        semantic.visual = local_result.visual.take();
-                        return Ok(semantic);
-                    }
-                    Err(error) => local_result.warnings.push(format!(
-                        "Hosted semantic vision failed; returning local pixel analysis only: {}",
-                        truncate(&error, 240)
-                    )),
-                }
-            } else if let Some(error) = &self.remote_init_error {
-                local_result.warnings.push(format!(
-                    "Hosted semantic vision could not initialize; returning local pixel analysis only: {}",
-                    truncate(error, 240)
-                ));
-            } else {
-                local_result.warnings.push(
-                    "Semantic object recognition is inactive. Set HF_TOKEN to enable the Hugging Face vision model."
-                        .into(),
-                );
-            }
-        }
-
-        #[cfg(not(feature = "hf-vision"))]
-        local_result.warnings.push(
-            "Semantic object recognition is unavailable in this build. Rebuild with the hf-vision feature."
-                .into(),
-        );
-
-        let _ = (&self.model, &self.question);
-        Ok(local_result)
+        })
     }
 }
 
-fn truncate(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
+/// Routes input to registered local models. Images/screens have a deterministic
+/// pixel-analysis fallback; unconfigured modalities fail clearly.
+pub struct LocalPerceptionBackend {
+    models: Vec<Arc<dyn LocalPerceptionModel>>,
+    image_fallback: LocalImageBackend,
+}
+
+impl LocalPerceptionBackend {
+    pub fn new(max_image_pixels: u64) -> Result<Self, String> {
+        Ok(Self { models: Vec::new(), image_fallback: LocalImageBackend::new(max_image_pixels)? })
+    }
+
+    pub fn register_model(&mut self, model: Arc<dyn LocalPerceptionModel>) {
+        self.models.push(model);
+    }
+
+    pub fn loaded_models(&self) -> Vec<&str> {
+        self.models.iter().map(|model| model.model_id()).collect()
+    }
+}
+
+impl PerceptionBackend for LocalPerceptionBackend {
+    fn analyze(&self, input: &Input) -> Result<PerceptionResult, String> {
+        let modality = input.modality();
+        if let Some(model) = self.models.iter().find(|model| model.supports(modality)) {
+            let result = model.analyze(input)?;
+            if result.modality != modality {
+                return Err(format!("local model '{}' returned {:?} for {:?} input",
+                    model.model_id(), result.modality, modality));
+            }
+            return Ok(result);
+        }
+        match input {
+            Input::Image(_) | Input::Screen(_) => self.image_fallback.analyze(input),
+            _ => Err(format!("no local model is loaded for {modality:?}; register a local checkpoint-backed Rust model")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LocalPerceptionBackend, LocalPerceptionModel};
+    use crate::perception::{Input, Modality, Observation, ObservationKind, PerceptionResult};
+    use std::sync::Arc;
+
+    struct LocalTextModel;
+    impl LocalPerceptionModel for LocalTextModel {
+        fn model_id(&self) -> &str { "test-local-text" }
+        fn supports(&self, modality: Modality) -> bool { modality == Modality::Text }
+        fn analyze(&self, input: &Input) -> Result<PerceptionResult, String> {
+            let Input::Text(text) = input else { return Err("not text".into()) };
+            Ok(PerceptionResult {
+                modality: Modality::Text, summary: text.clone(),
+                observations: vec![Observation {
+                    id: "text-0".into(), kind: ObservationKind::Text,
+                    content: text.clone(), confidence: 1.0, timestamp_ms: None, region: None,
+                }],
+                spatial_relations: Vec::new(), timeline: Vec::new(),
+                warnings: Vec::new(), visual: None,
+            })
+        }
+    }
+
+    #[test]
+    fn routes_to_registered_local_model() {
+        let mut backend = LocalPerceptionBackend::new(1_000).expect("backend");
+        backend.register_model(Arc::new(LocalTextModel));
+        let result = backend.analyze(&Input::Text("local only".into())).expect("result");
+        assert_eq!(result.summary, "local only");
+        assert_eq!(backend.loaded_models(), vec!["test-local-text"]);
+    }
+
+    #[test]
+    fn rejects_modalities_without_a_local_model() {
+        let backend = LocalPerceptionBackend::new(1_000).expect("backend");
+        let error = backend.analyze(&Input::Audio(crate::perception::AudioInput {
+            media: crate::perception::MediaPayload::new("audio/wav", vec![1, 2]),
+            sample_rate_hz: 16_000, channels: 1, duration_ms: 10, captured_at_ms: None,
+        })).unwrap_err();
+        assert!(error.contains("no local model is loaded"));
+    }
 }

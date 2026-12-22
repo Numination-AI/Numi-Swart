@@ -19,16 +19,13 @@ name = "numi-swart"
 path = "src/main.rs"
 
 [features]
-default = ["api", "hf-vision"]
+default = ["api"]
 api = ["dep:axum", "dep:tokio", "dep:base64"]
-hf-vision = ["dep:reqwest", "dep:base64"]
-huggingface = ["dep:hf-hub"]
 candle-engine = [
     "dep:candle-core",
     "dep:candle-nn",
     "dep:candle-transformers",
     "dep:safetensors",
-    "dep:hf-hub",
 ]
 
 [dependencies]
@@ -43,10 +40,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 axum = { version = "0.8.9", optional = true, features = ["json", "http1", "tokio"] }
 tokio = { version = "1", optional = true, features = ["macros", "rt-multi-thread", "net", "signal"] }
-reqwest = { version = "0.12", optional = true, default-features = false, features = ["blocking", "json", "rustls-tls"] }
 base64 = { version = "0.22", optional = true }
 
-hf-hub = { version = "1.0.0", optional = true, features = ["blocking"] }
 candle-core = { version = "0.11.1", optional = true }
 candle-nn = { version = "0.11.1", optional = true }
 candle-transformers = { version = "0.11.1", optional = true }
