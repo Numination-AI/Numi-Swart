@@ -33,6 +33,7 @@ does not call hosted inference APIs and does not download weights.
     ├── src/
     │   ├── api/
     │   ├── brain/
+    │   ├── coder/
     │   ├── config/
     │   ├── core/
     │   ├── model/
@@ -54,6 +55,11 @@ does not call hosted inference APIs and does not download weights.
   uses autoregressive generation with a per-request KV cache, and currently
   uses greedy decoding. The supported architecture and file formats are
   intentionally narrower than arbitrary Transformer checkpoints.
+- `src/coder`: bounded workspace indexing, Cargo dependency inventory,
+  heuristic Rust module/import reference mapping, diagnostics, anchored patch
+  previews and application, fixed Cargo validation profiles, and iterative
+  correction. It does not expose arbitrary shell execution or claim full
+  compiler-level symbol resolution.
 - `src/brain`: bounded model-driven task reasoning, immutable task contracts,
   evidence ledger, hypotheses, observations, predictions, plan construction,
   action ranking, tool authorization, approval gates, retries after tool or
