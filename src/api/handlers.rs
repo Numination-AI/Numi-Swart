@@ -10,7 +10,7 @@ use crate::{
     config::AppConfig,
     perception::{
         ImageInput, Input, LocalPerceptionBackend, MediaPayload, Modality, PerceptionError,
-        PerceptionPipeline, PerceptionResult,
+        PerceptionBackend, PerceptionPipeline, PerceptionResult,
     },
 };
 
@@ -91,7 +91,7 @@ pub async fn analyze_image(
     {
         return Err(api_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Question or alt text exceeds the configured text limit.",
+            "Alt text exceeds the configured text limit.",
         ));
     }
 
