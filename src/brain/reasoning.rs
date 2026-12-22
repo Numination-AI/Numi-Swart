@@ -177,11 +177,17 @@ impl ReasoningEngine {
                     && candidate.evidence_strength >= request.constraints.min_evidence
                     && constraints_valid,
             );
-            let plan = Plan::from_steps(
-                request.objective.clone(),
-                candidate.steps.clone(),
-                request.constraints.max_plan_steps,
-            );
+            let plan = match request.mode {
+                ReasoningMode::Direct => Plan {
+                    objective: request.objective.clone(),
+                    steps: Vec::new(),
+                },
+                ReasoningMode::Structured => Plan::from_steps(
+                    request.objective.clone(),
+                    candidate.steps.clone(),
+                    request.constraints.max_plan_steps,
+                ),
+            };
             if let Some(decision) = &decision {
                 events.push(ReasoningEvent::CandidateSelected {
                     candidate_id: decision.candidate_id.clone(),
