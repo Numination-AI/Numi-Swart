@@ -69,15 +69,16 @@ struct TrainingDocument {
     prefix: String,
     completion: String,
     assistant_only: bool,
+    group_id: u64,
 }
 
 impl TrainingDocument {
-    fn plain(text: String) -> Self {
-        Self { prefix: String::new(), completion: text, assistant_only: false }
+    fn plain(text: String, group_id: u64) -> Self {
+        Self { prefix: String::new(), completion: text, assistant_only: false, group_id }
     }
 
-    fn assistant(prefix: String, completion: String) -> Self {
-        Self { prefix, completion, assistant_only: true }
+    fn assistant(prefix: String, completion: String, group_id: u64) -> Self {
+        Self { prefix, completion, assistant_only: true, group_id }
     }
 
     fn fingerprint(&self) -> u64 {
@@ -121,6 +122,7 @@ fn read_documents(paths: &[PathBuf]) -> Result<Vec<TrainingDocument>, Box<dyn Er
             }
 
             let parsed = serde_json::from_str::<Value>(&line);
+            let group_id = hash_bytes(line.as_bytes());
             let mut candidates = Vec::new();
 
             if let Ok(value) = parsed {
@@ -145,14 +147,14 @@ fn read_documents(paths: &[PathBuf]) -> Result<Vec<TrainingDocument>, Box<dyn Er
                             prefix.push('\n');
                         }
                         prefix.push_str("assistant: ");
-                        candidates.push(TrainingDocument::assistant(prefix, completion.clone()));
+                        candidates.push(TrainingDocument::assistant(prefix, completion.clone(), group_id));
                     }
                 } else if let Some(text) = value.get("text").and_then(Value::as_str) {
                     if !text.trim().is_empty() {
-                        candidates.push(TrainingDocument::plain(text.to_owned()));
+                        candidates.push(TrainingDocument::plain(text.to_owned(), group_id));
                     }
                 } else {
-                    candidates.push(TrainingDocument::plain(line.clone()));
+                    candidates.push(TrainingDocument::plain(line.clone(), group_id));
                 }
             } else {
                 candidates.push(TrainingDocument::plain(line.clone()));
@@ -194,30 +196,48 @@ fn candidates_is_empty_jsonl_record(line: &str) -> bool {
         })
 }
 
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn split_documents(
     documents: &[TrainingDocument],
     validation_percent: usize,
 ) -> (Vec<TrainingDocument>, Vec<TrainingDocument>) {
+    let groups = documents.iter().map(|document| document.group_id)
+        .collect::<BTreeSet<_>>();
+    let mut validation_groups = groups.iter()
+        .copied()
+        .filter(|group| validation_percent > 0
+            && hash_bytes(&group.to_le_bytes()) % 100 < validation_percent as u64)
+        .collect::<BTreeSet<_>>();
+
+    // Every assistant turn from one JSONL conversation stays in the same split.
+    if validation_percent > 0 && groups.len() >= 2 && validation_groups.is_empty() {
+        if let Some(group) = groups.iter().next() {
+            validation_groups.insert(*group);
+        }
+    }
+    if validation_groups.len() == groups.len() && groups.len() > 1 {
+        if let Some(group) = validation_groups.iter().next_back() {
+            validation_groups.remove(group);
+        }
+    }
+
     let mut training = Vec::new();
     let mut validation = Vec::new();
-
     for document in documents {
-        if validation_percent > 0 && document.fingerprint() % 100 < validation_percent as u64 {
+        if validation_groups.contains(&document.group_id) {
             validation.push(document.clone());
         } else {
             training.push(document.clone());
         }
     }
-
-    // Small corpora must still get a real validation sample when possible.
-    if validation_percent > 0 && documents.len() >= 2 && validation.is_empty() {
-        let selected = training.pop().expect("at least two documents");
-        validation.push(selected);
-    }
-    if training.is_empty() && validation.len() > 1 {
-        training.push(validation.pop().expect("validation has multiple documents"));
-    }
-
     (training, validation)
 }
 
@@ -344,7 +364,7 @@ fn shuffle_order(order: &mut [usize], state: &mut u64) {
         *state ^= *state >> 12;
         *state ^= *state << 25;
         *state ^= *state >> 27;
-        let random = state.wrapping_mul(0x2545f4914f6cdd1d);
+        let random = (*state).wrapping_mul(0x2545f4914f6cdd1d);
         let target = (random % (index as u64 + 1)) as usize;
         order.swap(index, target);
     }
@@ -552,7 +572,7 @@ mod tests {
 
     #[test]
     fn builds_shifted_next_token_targets_for_plain_text() {
-        let windows = build_windows(&[TrainingDocument::plain("abc".to_owned())], 8);
+        let windows = build_windows(&[TrainingDocument::plain("abc".to_owned(), 1)], 8);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].input_ids.len(), windows[0].target_ids.len());
         assert_eq!(windows[0].input_ids[1], b'a' as u32 + 3);
@@ -562,7 +582,7 @@ mod tests {
     #[test]
     fn chat_windows_score_only_the_assistant_completion() {
         let prefix = "system: be accurate\nuser: explain this\nassistant: ";
-        let documents = [TrainingDocument::assistant(prefix.to_owned(), "yes".to_owned())];
+        let documents = [TrainingDocument::assistant(prefix.to_owned(), "yes".to_owned(), 1)];
         let windows = build_windows(&documents, 128);
         assert_eq!(windows.len(), 1);
 
@@ -576,8 +596,8 @@ mod tests {
 
     #[test]
     fn continuation_windows_preserve_system_prefix_and_recent_answer() {
-        let prefix = format!("system: {}\\nuser: request\\nassistant: ", "a".repeat(80));
-        let documents = [TrainingDocument::assistant(prefix.clone(), "abcdefghijk".to_owned())];
+        let prefix = format!("system: {}\nuser: request\nassistant: ", "a".repeat(80));
+        let documents = [TrainingDocument::assistant(prefix.clone(), "abcdefghijk".to_owned(), 1)];
         let windows = build_windows(&documents, 8);
         assert!(windows.len() > 1);
         for window in &windows {
@@ -588,7 +608,7 @@ mod tests {
         // the latest completion tokens, rather than dropping the task entirely.
         assert!(windows.iter().skip(1).any(|window| {
             let context = &window.input_ids[..window.target_start + 1];
-            context.contains(&(b'a' as u32 + 3))
+            context.contains(&(b's' as u32 + 3))
                 && context.contains(&(b'h' as u32 + 3))
         }));
     }
@@ -596,8 +616,9 @@ mod tests {
     #[test]
     fn validation_split_is_deterministic_and_disjoint() {
         let docs = (0..40).map(|index| TrainingDocument::assistant(
-            format!("user: question {index}\\nassistant: "),
+            format!("user: question {index}\nassistant: "),
             format!("answer {index}"),
+            (index / 2) as u64,
         )).collect::<Vec<_>>();
         let (train_a, valid_a) = split_documents(&docs, 20);
         let (train_b, valid_b) = split_documents(&docs, 20);
@@ -606,6 +627,7 @@ mod tests {
         assert!(!valid_a.is_empty());
         for validation in &valid_a {
             assert!(!train_a.iter().any(|training| training.fingerprint() == validation.fingerprint()));
+            assert!(!train_a.iter().any(|training| training.group_id == validation.group_id));
         }
     }
 
