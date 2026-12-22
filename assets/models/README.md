@@ -1,10 +1,15 @@
-# Model weights
+# Local model checkpoints
 
-Model weights are intentionally not committed to this repository.
+Runtime inference is local-only. Numi-Swart never downloads model weights and
+does not commit large binary checkpoints.
 
-Keep large files in Hugging Face model storage or an external synced directory
-(for example, a OneDrive folder). Set model.weights_dir in JSON configuration
-to the local directory containing the files.
+Place model artifacts in a local directory and set `model.weights_dir` or
+`NUMI_MODEL_DIR` to that path.
 
-The first backend targets Safetensors. Never place access tokens, credentials,
-or private datasets in this directory.
+The initial Candle decoder expects:
+
+- `config.json`
+- `tokenizer.json` (Unigram)
+- `model.safetensors` or indexed Safetensors shards
+
+Never place credentials or private datasets in this directory.
