@@ -36,6 +36,10 @@ impl Hypothesis {
     pub fn is_valid(&self) -> bool {
         !self.id.trim().is_empty()
             && !self.statement.trim().is_empty()
+            && self.id.chars().count() <= 128
+            && self.statement.chars().count() <= 2_000
+            && self.evidence_for.len() <= 32
+            && self.evidence_against.len() <= 32
             && self.confidence.is_finite()
             && (0.0..=1.0).contains(&self.confidence)
     }
