@@ -1,5 +1,7 @@
 pub mod closed_curve;
 pub mod store_ethics;
+#[cfg(feature = "candle-engine")]
+pub mod neural;
 
 pub use closed_curve::{
     AttemptSummary, CarColor, Curve, Pace, Replay, ReplayFrame, ReplayLesson,
@@ -11,3 +13,5 @@ pub use store_ethics::{
     StoreCaseResult, StoreExamAnswer, StoreExamCase, StoreExamOption,
     StoreExamReport, store_ethics_exam,
 };
+#[cfg(feature = "candle-engine")]
+pub use neural::{NeuralTrainingConfig, NeuralTrainingSummary, train_from_jsonl};
