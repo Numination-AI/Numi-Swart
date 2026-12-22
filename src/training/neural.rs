@@ -569,7 +569,7 @@ mod tests {
     };
     use crate::model::scratch::{ScratchModelConfig, encode_bytes};
     use candle_core::Device;
-    use std::{fs, io::Write};
+    use std::{fs, io::Write, path::PathBuf};
 
     #[test]
     fn builds_shifted_next_token_targets_for_plain_text() {
@@ -639,6 +639,19 @@ mod tests {
         fs::write(&dataset, r#"{"messages":[{"role":"system","content":"Be exact."},{"role":"user","content":"Inspect."},{"role":"assistant","content":"{\"action\":\"read_files\"}"},{"role":"tool","content":"File opened."},{"role":"assistant","content":"The file is open."}]}"#).unwrap();
         let documents = read_documents(&[dataset]);
         assert_eq!(documents.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn all_checked_in_seed_corpora_load_without_manual_concatenation() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let paths = [
+            root.join("assets/training/swart_coder_seed.jsonl"),
+            root.join("assets/training/swart_interaction_seed.jsonl"),
+            root.join("assets/training/swart_capabilities_seed.jsonl"),
+        ];
+        let documents = read_documents(&paths).unwrap();
+        assert_eq!(documents.len(), 118);
+        assert!(documents.iter().all(|document| document.assistant_only));
     }
 
     #[test]

@@ -20,9 +20,7 @@ Desde la raíz del repositorio:
 ```python
 %cd /content/Numi-Swart
 !git pull --ff-only origin main
-!NUMI_TRAIN_STEPS=1000 NUMI_CONTEXT_LENGTH=1024 NUMI_HIDDEN_SIZE=128 NUMI_LAYERS=4 NUMI_HEADS=4 \\
-cargo run --release --features candle-engine --example train_from_scratch -- \\
-  --output /content/numi-swart-skills
+!NUMI_TRAIN_STEPS=250 NUMI_CONTEXT_LENGTH=512 cargo run --release --features candle-engine --example train_from_scratch -- --output /content/numi-swart-skills
 ```
 
 El comando anterior usa los tres corpus por defecto. Para elegir datasets manualmente:
@@ -60,6 +58,22 @@ El entrenador actual usa CPU. No activa CUDA y no restaura momentos internos de 
 - `byte_tokenizer.json`: tokenizador byte-level.
 - `training_state.json`: pérdidas, validación, pasos y semilla.
 - `training_manifest.json`: datasets, documentos y ventanas.
+
+## Ejecutar el checkpoint
+
+Conversación normal:
+
+```bash
+cargo run --release --features candle-engine --example chat_scratch -- /content/numi-swart-skills "Explica qué es una API REST"
+```
+
+Usar el runtime Coder sobre un workspace local:
+
+```bash
+cargo run --release --features candle-engine --example coder_scratch -- /content/numi-swart-skills ./mi-proyecto "Revisa los errores del proyecto"
+```
+
+El ejemplo Coder usa límites pequeños para adaptarse al contexto del prototipo y no autoriza validaciones Cargo automáticamente. Para que el runtime ejecute una validación, debe añadirse la aprobación explícita en la integración que construya `CoderRequest`.
 
 ## Evaluación
 
