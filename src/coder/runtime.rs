@@ -4,7 +4,7 @@
 //! fixed Cargo validation profiles. It never receives arbitrary process access.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -23,7 +23,7 @@ const MAX_MODEL_OUTPUT_CHARS: usize = 32_000;
 const MAX_DIAGNOSTIC_OUTPUT_CHARS: usize = 256_000;
 const MAX_READ_FILE_BYTES: usize = 512_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ValidationCommand {
     CargoFmtCheck,
@@ -107,9 +107,9 @@ pub struct CoderRequest {
     /// Optional allowed file/directory prefixes. Empty means any indexed file.
     #[serde(default)]
     pub allowed_paths: Vec<String>,
-    /// Must be explicitly enabled by the caller after reviewing the requested validation.
+    /// Exact fixed Cargo profiles explicitly approved by the caller.
     #[serde(default)]
-    pub validation_approved: bool,
+    pub approved_validations: Vec<ValidationCommand>,
 }
 
 impl CoderRequest {
@@ -119,13 +119,22 @@ impl CoderRequest {
             || self.acceptance_criteria.len() > 32
             || self.acceptance_criteria.iter().any(|item| item.trim().is_empty() || item.chars().count() > 500)
             || self.allowed_paths.len() > 64
+            || self.approved_validations.len() > 4
         {
             return Err(CoderError::InvalidPatch("coder request is empty or exceeds configured limits".into()));
         }
         for path in &self.allowed_paths {
             validate_relative_path(path)?;
         }
+        let mut approved = BTreeSet::new();
+        if self.approved_validations.iter().any(|command| !approved.insert(*command)) {
+            return Err(CoderError::InvalidPatch("duplicate validation approval".into()));
+        }
         Ok(())
+    }
+
+    fn approves_validation(&self, command: ValidationCommand) -> bool {
+        self.approved_validations.contains(&command)
     }
 
     fn permits(&self, path: &str) -> bool {
@@ -415,7 +424,7 @@ impl CoderRuntime {
                     }
                 }
                 CoderAction::RunValidation { command } => {
-                    if !request.validation_approved {
+                    if !request.approves_validation(command) {
                         report.status = CoderRunStatus::NeedsApproval;
                         report.pending_validation = Some(command);
                         report.events.push(event(cycle, "approval_required", format!("review and approve {command:?} before execution")));
@@ -670,7 +679,11 @@ mod tests {
             objective:"Fix the parser and verify it".into(),
             acceptance_criteria:vec!["Cargo tests pass".into()],
             allowed_paths:vec!["src".into()],
-            validation_approved,
+            approved_validations: if validation_approved {
+                vec![ValidationCommand::CargoTest]
+            } else {
+                Vec::new()
+            },
         }
     }
 
