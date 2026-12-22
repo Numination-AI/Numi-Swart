@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::brain::runtime::{BrainGenerator, GeneratedText};
+use crate::brain::runtime::BrainGenerator;
 
 use super::{
     CodeDiagnostic, CoderError, IndexLimits, PatchPreview, PatchSet, TextPatch,
@@ -609,6 +609,7 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap};
 
     use super::*;
+    use crate::brain::runtime::GeneratedText;
     use crate::coder::{
         CargoDependency, IndexedFile, ReferenceKind, SourceReference,
     };
@@ -734,4 +735,33 @@ mod tests {
         assert!(report.events.iter().any(|event|event.kind=="read_rejected"));
         assert_eq!(report.status,CoderRunStatus::Completed);
     }
+    #[test]
+    fn applies_anchored_patch_then_runs_validation_before_finalizing() {
+        let model = MockModel {
+            outputs: RefCell::new(vec![
+                r#"{"summary":"Apply the minimal parser fix","action":{"type":"apply_patches","patches":[{"path":"src/lib.rs","expected":"old()","replacement":"new()"}]}}"#.into(),
+                r#"{"summary":"Validate the modified workspace","action":{"type":"run_validation","command":"cargo_test"}}"#.into(),
+                r#"{"summary":"The validation passed","action":{"type":"final","summary":"The parser patch was applied and Cargo tests passed."}}"#.into()
+            ]),
+        };
+        let mut environment = MockEnvironment::default();
+        environment.files.insert("src/lib.rs".into(), "fn parse() { old(); }".into());
+
+        let report = CoderRuntime.run(
+            &model,
+            &mut environment,
+            request(true),
+            CoderBudget::default(),
+            IndexLimits::default(),
+        ).unwrap();
+
+        assert_eq!(report.status, CoderRunStatus::Completed);
+        assert_eq!(report.patch_previews.len(), 1);
+        assert!(environment.files["src/lib.rs"].contains("new()"));
+        assert_eq!(environment.validations, vec![ValidationCommand::CargoTest]);
+        assert_eq!(report.validations.len(), 1);
+        assert!(report.events.iter().any(|event| event.kind == "patch_applied"));
+        assert!(report.events.iter().any(|event| event.kind == "validation_passed"));
+    }
+
 }
