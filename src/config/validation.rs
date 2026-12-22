@@ -47,6 +47,10 @@ impl AppConfig {
             ));
         }
 
+        self.perception
+            .validate()
+            .map_err(|reason| ConfigError::Invalid(format!("perception.{reason}")))?;
+
         Ok(())
     }
 }

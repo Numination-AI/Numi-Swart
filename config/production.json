@@ -27,5 +27,19 @@
     "guess": true,
     "self_reflect": true
   },
-  "vision": { "enabled": false }
+  "perception": {
+    "enabled": false,
+    "images_enabled": false,
+    "audio_enabled": false,
+    "video_enabled": false,
+    "screen_enabled": false,
+    "documents_enabled": false,
+    "limits": {
+      "max_payload_bytes": 33554432,
+      "max_text_bytes": 2097152,
+      "max_video_frames": 192,
+      "max_duration_ms": 300000,
+      "max_observations": 1024
+    }
+  }
 }

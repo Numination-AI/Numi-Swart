@@ -2,6 +2,8 @@ use std::{fs, path::Path};
 
 use serde::Deserialize;
 
+use crate::perception::PerceptionConfig;
+
 use super::validation::ConfigError;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -13,7 +15,9 @@ pub struct AppConfig {
     pub tokenizer: TokenizerSettings,
     pub memory: MemorySettings,
     pub brain: BrainSettings,
-    pub vision: VisionSettings,
+    /// The old JSON key "vision" remains accepted for config compatibility.
+    #[serde(alias = "vision")]
+    pub perception: PerceptionConfig,
 }
 
 impl AppConfig {
@@ -34,7 +38,7 @@ impl Default for AppConfig {
             tokenizer: TokenizerSettings::default(),
             memory: MemorySettings::default(),
             brain: BrainSettings::default(),
-            vision: VisionSettings::default(),
+            perception: PerceptionConfig::default(),
         }
     }
 }
@@ -147,17 +151,5 @@ impl Default for BrainSettings {
             guess: true,
             self_reflect: true,
         }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-pub struct VisionSettings {
-    pub enabled: bool,
-}
-
-impl Default for VisionSettings {
-    fn default() -> Self {
-        Self { enabled: false }
     }
 }

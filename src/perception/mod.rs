@@ -1,6 +1,23 @@
-/// Text input is supported in the initial pipeline. Image perception is
-/// reserved for a later, separately feature-gated implementation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Input {
-    Text(String),
-}
+//! Multimodal input normalization and perception contracts.
+//!
+//! Perception backends receive already-captured media. This module does not
+//! access cameras, microphones, filesystems, or networks by itself.
+
+mod input;
+mod observation;
+mod pipeline;
+
+pub mod config;
+
+pub use config::{PerceptionConfig, PerceptionLimits};
+pub use input::{
+    AudioInput, DocumentInput, ImageInput, Input, MediaPayload, ScreenInput, VideoFrame,
+    VideoInput,
+};
+pub use observation::{
+    BoundingBox, Modality, Observation, ObservationKind, PerceptionResult,
+    SpatialRelation, SpatialRelationKind, TemporalEvent,
+};
+pub use pipeline::{
+    PerceptionBackend, PerceptionError, PerceptionPipeline,
+};
