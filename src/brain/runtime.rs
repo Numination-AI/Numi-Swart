@@ -91,6 +91,11 @@ pub struct GeneratedText {
 pub trait BrainGenerator {
     fn generate(&self, prompt: &str, max_input_tokens: usize, max_new_tokens: usize)
         -> Result<GeneratedText, String>;
+
+    /// Exact for LocalBrainGenerator; other adapters may override this method.
+    fn count_tokens(&self, prompt: &str) -> Result<usize, String> {
+        Ok(prompt.split_whitespace().count())
+    }
 }
 
 /// Adapter connecting Brain to the Unigram tokenizer and a decoder backend.
@@ -132,6 +137,12 @@ impl<B: GenerationBackend> BrainGenerator for LocalBrainGenerator<B> {
         let text = self.tokenizer.decode(&output_ids)
             .map_err(|error| error.to_string())?;
         Ok(GeneratedText { text, generated_tokens })
+    }
+
+    fn count_tokens(&self, prompt: &str) -> Result<usize, String> {
+        self.tokenizer.encode(prompt)
+            .map(|tokens| tokens.len())
+            .map_err(|error| error.to_string())
     }
 }
 
