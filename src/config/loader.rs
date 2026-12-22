@@ -84,7 +84,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             architecture: "decoder_only_transformer".into(),
-            provider: "local".into()
+            provider: "local".into(),
             repository: "local-checkpoint".into()
             revision: "local".into()
             weights_dir: "./assets/models".into(),
