@@ -54,16 +54,35 @@ pub struct NeuralTrainingSummary {
 }
 
 #[derive(Clone)]
+struct TrainingDocument {
+    prefix: String,
+    completion: String,
+    assistant_only: bool,
+}
+
+impl TrainingDocument {
+    fn plain(text: String) -> Self {
+        Self { prefix: String::new(), completion: text, assistant_only: false }
+    }
+
+    fn assistant(prefix: String, completion: String) -> Self {
+        Self { prefix, completion, assistant_only: true }
+    }
+}
+
+#[derive(Clone)]
 struct TrainingWindow {
     input_ids: Vec<u32>,
     target_ids: Vec<u32>,
+    /// Index in the model output sequence where assistant targets begin.
+    target_start: usize,
 }
 
 fn invalid_input(message: &'static str) -> IoError {
     IoError::new(ErrorKind::InvalidInput, message)
 }
 
-fn read_documents(path: &Path) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
+fn read_documents(path: &Path) -> Result<Vec<TrainingDocument>, Box<dyn Error + Send + Sync>> {
     let file = fs::File::open(path)?;
     let reader = BufReader::new(file);
     let mut documents = Vec::new();
@@ -75,30 +94,45 @@ fn read_documents(path: &Path) -> Result<Vec<String>, Box<dyn Error + Send + Syn
         }
 
         let parsed = serde_json::from_str::<Value>(&line);
-        let mut text = String::new();
         if let Ok(value) = parsed {
             if let Some(messages) = value.get("messages").and_then(Value::as_array) {
-                for message in messages {
+                let parsed_messages = messages.iter().filter_map(|message| {
                     let role = message.get("role").and_then(Value::as_str).unwrap_or("text");
                     let content = message.get("content").and_then(Value::as_str).unwrap_or("");
-                    if !content.is_empty() {
-                        text.push_str(role);
-                        text.push_str(": ");
-                        text.push_str(content);
-                        text.push('\n');
+                    (!content.is_empty()).then(|| (role.to_owned(), content.to_owned()))
+                }).collect::<Vec<_>>();
+
+                if let Some(last_assistant) = parsed_messages.iter().rposition(|(role, _)| role == "assistant") {
+                    let mut prefix = String::new();
+                    for (role, content) in &parsed_messages[..last_assistant] {
+                        prefix.push_str(role);
+                        prefix.push_str(": ");
+                        prefix.push_str(content);
+                        prefix.push('\n');
                     }
+                    prefix.push_str("assistant: ");
+                    let completion = parsed_messages[last_assistant].1.clone();
+                    if !completion.trim().is_empty() {
+                        documents.push(TrainingDocument::assistant(prefix, completion));
+                    }
+                    continue;
                 }
-            } else if let Some(value) = value.get("text").and_then(Value::as_str) {
-                text.push_str(value);
+
+                let text = parsed_messages.iter().map(|(role, content)| {
+                    format!("{role}: {content}")
+                }).collect::<Vec<_>>().join("\n");
+                if !text.trim().is_empty() {
+                    documents.push(TrainingDocument::plain(text));
+                }
+            } else if let Some(text) = value.get("text").and_then(Value::as_str) {
+                if !text.trim().is_empty() {
+                    documents.push(TrainingDocument::plain(text.to_owned()));
+                }
             } else {
-                text.push_str(&line);
+                documents.push(TrainingDocument::plain(line));
             }
         } else {
-            text.push_str(&line);
-        }
-
-        if !text.trim().is_empty() {
-            documents.push(text);
+            documents.push(TrainingDocument::plain(line));
         }
     }
 
@@ -108,21 +142,70 @@ fn read_documents(path: &Path) -> Result<Vec<String>, Box<dyn Error + Send + Syn
     Ok(documents)
 }
 
-fn build_windows(documents: &[String], context: usize) -> Vec<TrainingWindow> {
+fn byte_ids(text: &str) -> Vec<u32> {
+    text.as_bytes().iter().map(|byte| u32::from(*byte) + 3).collect()
+}
+
+fn tail(values: &[u32], limit: usize) -> Vec<u32> {
+    values[values.len().saturating_sub(limit)..].to_vec()
+}
+
+/// Chat JSONL uses the preceding messages as context but scores only the final
+/// assistant completion. Plain text documents retain next-token language-model
+/// training over the entire document.
+fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<TrainingWindow> {
     let mut windows = Vec::new();
+    if context < 2 {
+        return windows;
+    }
+
     for document in documents {
-        let ids = encode_bytes(document, true);
-        let mut start = 0usize;
-        while start + 1 < ids.len() {
-            let end = (start + context + 1).min(ids.len());
-            let chunk = &ids[start..end];
-            if chunk.len() >= 2 {
-                windows.push(TrainingWindow {
-                    input_ids: chunk[..chunk.len() - 1].to_vec(),
-                    target_ids: chunk[1..].to_vec(),
-                });
+        if document.assistant_only {
+            let prefix_ids = encode_bytes(&document.prefix, false);
+            let mut completion_ids = byte_ids(&document.completion);
+            completion_ids.push(1); // EOS
+            if completion_ids.is_empty() {
+                continue;
             }
-            start += context;
+
+            let mut start = 0usize;
+            while start < completion_ids.len() {
+                let context_ids = if start == 0 {
+                    tail(&prefix_ids, context - 1)
+                } else {
+                    tail(&completion_ids[..start], context - 1)
+                };
+                if context_ids.is_empty() {
+                    break;
+                }
+
+                // One target token is predicted by the final context position.
+                let target_capacity = context - context_ids.len() + 1;
+                let target_count = target_capacity.min(completion_ids.len() - start);
+                let mut input_ids = context_ids.clone();
+                input_ids.extend_from_slice(&completion_ids[start..start + target_count - 1]);
+                windows.push(TrainingWindow {
+                    input_ids,
+                    target_ids: completion_ids[start..start + target_count].to_vec(),
+                    target_start: context_ids.len() - 1,
+                });
+                start += target_count;
+            }
+        } else {
+            let ids = encode_bytes(&document.completion, true);
+            let mut start = 0usize;
+            while start + 1 < ids.len() {
+                let end = (start + context + 1).min(ids.len());
+                let chunk = &ids[start..end];
+                if chunk.len() >= 2 {
+                    windows.push(TrainingWindow {
+                        input_ids: chunk[..chunk.len() - 1].to_vec(),
+                        target_ids: chunk[1..].to_vec(),
+                        target_start: 0,
+                    });
+                }
+                start += context;
+            }
         }
     }
     windows
@@ -145,6 +228,7 @@ fn window_loss(
     )?;
     let logits = model
         .forward(&input)?
+        .narrow(1, window.target_start, window.target_ids.len())?
         .reshape((window.target_ids.len(), model.config().vocab_size))?;
     Ok(candle_nn::loss::cross_entropy(&logits, &targets)?)
 }
@@ -265,6 +349,7 @@ pub fn train_from_jsonl(
     let state = serde_json::json!({
         "format_version": 1,
         "optimizer": "AdamW",
+        "training_objective": "assistant_only_for_chat_jsonl_plain_text_next_token",
         "optimizer_state_saved": false,
         "optimizer_updates": config.steps,
         "initial_loss": initial_loss,
@@ -291,14 +376,16 @@ pub fn train_from_jsonl(
 
 #[cfg(test)]
 mod tests {
-    use super::{NeuralTrainingConfig, build_windows, train_from_jsonl};
-    use crate::model::scratch::ScratchModelConfig;
+    use super::{
+        NeuralTrainingConfig, TrainingDocument, build_windows, train_from_jsonl,
+    };
+    use crate::model::scratch::{ScratchModelConfig, encode_bytes};
     use candle_core::Device;
     use std::{fs, io::Write};
 
     #[test]
-    fn builds_shifted_next_token_targets() {
-        let windows = build_windows(&["abc".to_owned()], 8);
+    fn builds_shifted_next_token_targets_for_plain_text() {
+        let windows = build_windows(&[TrainingDocument::plain("abc".to_owned())], 8);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].input_ids.len(), windows[0].target_ids.len());
         assert_eq!(windows[0].input_ids[1], b'a' as u32 + 3);
@@ -306,11 +393,42 @@ mod tests {
     }
 
     #[test]
+    fn chat_windows_score_only_the_assistant_completion() {
+        let prefix = "system: be accurate\\nuser: explain this\\nassistant: ";
+        let documents = [TrainingDocument::assistant(prefix.to_owned(), "yes".to_owned())];
+        let windows = build_windows(&documents, 128);
+        assert_eq!(windows.len(), 1);
+
+        let expected = "yes".as_bytes().iter()
+            .map(|byte| u32::from(*byte) + 3)
+            .chain(std::iter::once(1))
+            .collect::<Vec<_>>();
+        assert_eq!(windows[0].target_ids, expected);
+        assert_eq!(windows[0].target_start, encode_bytes(prefix, false).len() - 1);
+        assert!(!windows[0].target_ids.contains(&(b'u' as u32 + 3)));
+    }
+
+    #[test]
+    fn assistant_completion_is_split_without_exceeding_context() {
+        let prefix = "user: request\\nassistant: ";
+        let documents = [TrainingDocument::assistant(prefix.to_owned(), "abcdefgh".to_owned())];
+        let windows = build_windows(&documents, 8);
+        assert!(windows.len() > 1);
+        for window in windows {
+            assert!(window.input_ids.len() <= 8);
+            assert!(window.target_start + window.target_ids.len() <= window.input_ids.len());
+        }
+    }
+
+    #[test]
     fn training_updates_and_exports_safetensors_from_random_initialization() {
         let directory = tempfile::tempdir().unwrap();
         let dataset = directory.path().join("train.jsonl");
         let mut file = fs::File::create(&dataset).unwrap();
-        writeln!(file, r#"{{"messages":[{{"role":"user","content":"abcabcabc"}},{{"role":"assistant","content":"abc"}}]}}"#).unwrap();
+        writeln!(
+            file,
+            r#"{{"messages":[{{"role":"system","content":"Be concise."}},{{"role":"user","content":"abcabcabc"}},{{"role":"assistant","content":"abc"}}],"metadata":{{"private_label":"ignored"}}}}"#
+        ).unwrap();
 
         let output = directory.path().join("checkpoint");
         let config = NeuralTrainingConfig {

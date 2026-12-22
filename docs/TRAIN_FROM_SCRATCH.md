@@ -27,9 +27,10 @@ NUMI_TRAIN_STEPS=100 cargo run --release --features candle-engine \
   --example train_from_scratch -- /content/closed_curve_training.jsonl /content/numi-scratch
 ```
 
-El lector de JSONL solo entrena con `messages[].role` y `messages[].content`.
-Ignora el objeto `metadata`, que contiene etiquetas del simulador. También
-acepta archivos de texto con una muestra por línea.
+Para JSONL con `messages`, los mensajes anteriores a la última respuesta
+assistant se usan como contexto y la pérdida se calcula solo sobre esa respuesta.
+El objeto `metadata` se ignora. Los archivos de texto plano siguen usando
+predicción de siguiente token sobre todo el texto de cada línea.
 
 Variables disponibles:
 - `NUMI_TRAIN_STEPS`: actualizaciones AdamW (predeterminado: 100).
@@ -38,6 +39,11 @@ Variables disponibles:
 - `NUMI_HIDDEN_SIZE`: dimensión oculta (predeterminado: 64).
 - `NUMI_LAYERS`: bloques Transformer (predeterminado: 2).
 - `NUMI_RESUME_WEIGHTS=1`: carga pesos existentes si la configuración coincide.
+
+El objetivo para ChatML es assistant-only: system y user condicionan la respuesta,
+pero no reciben pérdida. Los ejemplos largos se dividen en ventanas; para que
+la pregunta siga disponible, el entrenador conserva el sufijo del contexto y
+continúa usando tokens anteriores de la respuesta al abrir ventanas posteriores.
 
 El entrenador actual usa CPU. No activa CUDA y no restaura los momentos internos
 de AdamW al reanudar: carga los pesos y reinicia el optimizador.

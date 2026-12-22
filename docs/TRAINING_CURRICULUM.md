@@ -25,9 +25,9 @@ Swart debe ser un modelo de ingeniería de software. Su conversación normal sir
 El corpus de Coder solo debe usarse cuando el modelo aprende a producir acciones para el runtime. El corpus de interacción enseña respuestas naturales sobre programación. No mezclar sus objetivos: si se entrena a Swart para devolver JSON en todas las conversaciones, responderá con JSON incluso cuando el usuario solo necesite una explicación.
 
 ## Limitaciones del entrenador actual
-El entrenador en `src/training/neural.rs` convierte los mensajes en una secuencia de texto y calcula next-token loss sobre todos los tokens. Todavía no enmascara system/user para calcular la pérdida solo sobre la respuesta assistant. Por tanto, estos JSONL son un conjunto semilla compatible con el lector actual, pero **no equivalen todavía a un pipeline SFT completo**.
+El entrenador en `src/training/neural.rs` usa los mensajes system/user anteriores como contexto y calcula next-token loss solo sobre el último mensaje assistant. Los archivos de texto plano mantienen next-token training sobre todo su contenido. Esto implementa un primer objetivo assistant-only para ChatML, pero aún no es un pipeline SFT completo: no hay batching eficiente, packing de múltiples conversaciones, scheduler ni estado persistente de AdamW.
 
-Además, el Transformer scratch tiene vocabulario por bytes y un contexto predeterminado de 256 posiciones. Los ejemplos se dividirán en ventanas si exceden el contexto; una ventana puede perder parte de la relación entre pregunta y respuesta. No se debe presentar una bajada de pérdida sobre este corpus como prueba de competencia general.
+El Transformer scratch usa vocabulario por bytes y un contexto predeterminado de 256 posiciones. Las conversaciones largas se dividen en ventanas conservando el sufijo del prompt y el historial reciente de la respuesta. No se debe presentar una bajada de pérdida sobre este corpus como prueba de competencia general.
 
 ## Próximos pasos técnicos
 1. Implementar loss masking: entrenar el objetivo de respuesta assistant, conservando system/user como contexto.
