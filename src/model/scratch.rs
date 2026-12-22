@@ -172,7 +172,7 @@ impl TransformerBlock {
         let normalized = self.feed_forward_norm.forward(&hidden)?;
         let gate = candle_nn::ops::silu(&self.gate.forward(&normalized)?)?;
         let up = self.up.forward(&normalized)?;
-        let gated = &gate * &up;
+        let gated = (&gate * &up)?;
         let feed_forward = self.down.forward(&gated)?;
         &hidden + &feed_forward
     }
