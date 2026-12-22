@@ -479,7 +479,20 @@ impl BrainRuntime {
             let call_limit = budget.max_tokens_per_call.min(remaining_tokens);
             if call_limit == 0 { break; }
 
-            let prompt = self.build_prompt(&report, tools.available_tools())?;
+            let prompt = match self.build_budgeted_prompt(
+                &report,
+                tools.available_tools(),
+                budget.max_context_tokens,
+                model,
+            ) {
+                Ok(prompt) => prompt,
+                Err(reason) => {
+                    report.verification_failures.push(reason.clone());
+                    report.events.push(BrainEvent::ModelOutputRejected { cycle, reason });
+                    report.status = BrainRunStatus::Blocked;
+                    break;
+                }
+            };
             let generated = match model.generate(&prompt, budget.max_context_tokens, call_limit) {
                 Ok(output) => output,
                 Err(error) => {
