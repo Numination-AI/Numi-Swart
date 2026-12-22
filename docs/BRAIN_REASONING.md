@@ -121,6 +121,14 @@ Alternative actions use the same action shape plus bounded scoring fields
 excluded before ranking. The scores remain model estimates; they are not
 independent measurements.
 
+## Plan tracking
+
+Each reasoning cycle produces either a plan from the selected action alternative
+or a bounded plan from the model's subgoals. The selected plan is retained in
+BrainRunReport.plan and included in the next model prompt, so tool results and
+verifier failures are considered against the existing task decomposition.
+Plan steps are proposed work, not proof of completion.
+
 ## Scope, correction, and verification
 
 - `TaskContract` is immutable: objective, constraints, acceptance criteria,
@@ -133,8 +141,14 @@ independent measurements.
   model turn.
 - A final answer citing unknown evidence IDs is rejected. When any evidence is
   present, the final answer must cite at least one known ID.
-- `CompletionVerifier` is an injected independent verifier. A rejected answer
-  and its reasons are supplied to the next reasoning cycle for correction.
+- CompletionVerifier is injected; the runtime never marks an answer complete
+  just because the task generator produced it.
+- IndependentModelVerifier is a local verifier adapter that uses a separate
+  BrainGenerator. Give it a different local checkpoint from the task generator
+  to reduce correlated mistakes. Malformed output, token-budget overruns,
+  unknown/duplicate references, and missing citations fail closed.
+- A rejected answer and its reasons are supplied to the next reasoning cycle
+  for correction. Verifier citations must refer to known evidence IDs.
 - Only a verifier-accepted outcome can be saved as a verified lesson.
 
 ## Budgets
@@ -163,10 +177,13 @@ A caller supplies four parts:
    `GenerationBackend` (for example, `CandleLlamaEngine`).
 2. A `ToolExecutor` implementation that lists tools and enforces permissions.
 3. A `CompletionVerifier` implementation independent from the generator.
-4. Optional `MemoryStoreAdapter` over `numi-memory`. Without query embeddings,
+4. Optional MemoryStoreAdapter over numi-memory. Without query embeddings,
    recall is lexical; vector ranking activates only when a caller supplies
    compatible embeddings.
+5. An IndependentModelVerifier built with a second local generator and its own
+   context/output budgets. The adapter is implemented, but model weights are not
+   silently downloaded or selected for verification.
 
 The Brain runtime is currently a Rust library component. It is not yet wired to
-an HTTP chat route, persistent API sessions, or SSE streaming. No default
-verifier, embedding generator, or unrestricted shell tool is silently created.
+an HTTP chat route, persistent API sessions, or SSE streaming. No model weights,
+embedding generator, or unrestricted shell tool are silently created.
