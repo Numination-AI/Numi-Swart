@@ -14,7 +14,7 @@ use thiserror::Error;
 pub use diagnostics::{CodeDiagnostic, DiagnosticSeverity, parse_rust_diagnostics};
 pub use patch::{PatchApplyReport, PatchPreview, PatchSet, TextPatch};
 pub use runtime::{
-    CargoValidationRunner, CoderAction, CoderBudget, CoderEnvironment, CoderEvent,
+    CargoValidationRunner, CoderAction, CoderBudget, CoderEnvironment, CoderEvent, CoderRequest,
     CoderRunReport, CoderRunStatus, CoderRuntime, CoderTurn, LocalCoderEnvironment,
     ValidationCommand, ValidationReport, ValidationRunner,
 };
