@@ -157,7 +157,7 @@ fn read_documents(paths: &[PathBuf]) -> Result<Vec<TrainingDocument>, Box<dyn Er
                     candidates.push(TrainingDocument::plain(line.clone(), group_id));
                 }
             } else {
-                candidates.push(TrainingDocument::plain(line.clone()));
+                candidates.push(TrainingDocument::plain(line.clone(), group_id));
             }
 
             for document in candidates {
