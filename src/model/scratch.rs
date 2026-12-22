@@ -167,7 +167,7 @@ impl TransformerBlock {
             .contiguous()?
             .reshape((batch, sequence, self.hidden_size))?;
         let attended = self.attention_output.forward(&attended)?;
-        let hidden = input + &attended;
+        let hidden = (input + &attended)?;
 
         let normalized = self.feed_forward_norm.forward(&hidden)?;
         let gate = candle_nn::ops::silu(&self.gate.forward(&normalized)?)?;
@@ -231,7 +231,7 @@ impl ScratchTransformer {
 
     /// Returns next-token logits for every input position: [batch, sequence, vocab].
     pub fn forward(&self, token_ids: &Tensor) -> candle_core::Result<Tensor> {
-        let (batch, sequence) = token_ids.dims2()?;
+        let (_, sequence) = token_ids.dims2()?;
         if sequence == 0 || sequence > self.config.max_position_embeddings {
             return Err(candle_core::Error::Msg(format!(
                 "input length {sequence} is outside 1..={}",
@@ -439,7 +439,7 @@ fn sample_next_token(
             .enumerate()
             .max_by(|left, right| left.1.total_cmp(right.1))
             .ok_or_else(|| std::io::Error::other("model returned no valid logits"))?;
-        return Ok(*index as u32);
+        return Ok(index as u32);
     }
 
     let mut candidates = values
