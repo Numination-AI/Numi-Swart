@@ -4,7 +4,7 @@
 //! not private chain-of-thought. A model proposes structured next steps; the
 //! controller enforces scope, budgets, tool allow-lists, approvals and checks.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     belief::{BeliefState, Evidence, EvidenceKind, Hypothesis},
-    epistemics::{validate_claims, EpistemicClaim, EpistemicKind},
+    epistemics::{validate_claims, EpistemicClaim},
     intent::TaskContract,
     reasoning::{Candidate, ReasoningConstraints, ReasoningEngine, ReasoningMode, ReasoningRequest},
 };
@@ -1036,6 +1036,68 @@ mod tests {
             exclusions: vec!["Do not invent facts".into()],
             context: vec!["The test returned 3".into()],
         }
+    }
+
+    #[test]
+    fn accepts_only_observation_claims_with_known_evidence() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":["The reason is not yet known"],
+                "claims":[{
+                    "id":"observed-result",
+                    "statement":"The supplied test output is 3",
+                    "kind":"observation",
+                    "confidence":1.0,
+                    "evidence_for":["user-context-1"],
+                    "evidence_against":[],
+                    "horizon":null
+                }],
+                "decision_summary":"The statement is tied to user context",
+                "action":{"type":"final","answer":"The supplied test output is 3.","evidence_ids":["user-context-1"]}
+            }).to_string()]),
+        };
+        let report = BrainRuntime.run(
+            &model, &mut NoTools, &PassingVerifier, contract(), None, None,
+            ReasoningBudget::default(),
+        ).expect("brain run");
+        assert_eq!(report.claims.len(), 1);
+        assert_eq!(report.claims[0].kind, super::super::epistemics::EpistemicKind::Observation);
+    }
+
+    #[test]
+    fn rejects_predictions_without_horizon_and_unknown_evidence() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":[],
+                "claims":[{
+                    "id":"unsupported-prediction",
+                    "statement":"The next run will pass",
+                    "kind":"prediction",
+                    "confidence":0.8,
+                    "evidence_for":["not-in-state"],
+                    "evidence_against":[],
+                    "horizon":null
+                }],
+                "decision_summary":"Prediction is unsupported",
+                "action":{"type":"final","answer":"The reason is unknown.","evidence_ids":["user-context-1"]}
+            }).to_string()]),
+        };
+        let report = BrainRuntime.run(
+            &model, &mut NoTools, &PassingVerifier, contract(), None, None,
+            ReasoningBudget::default(),
+        ).expect("brain run");
+        assert!(report.claims.is_empty());
+        assert!(report.events.iter().any(|event| matches!(
+            event,
+            BrainEvent::EpistemicClaimRejected { claim_id, .. }
+                if claim_id == "unsupported-prediction"
+        )));
     }
 
     #[test]
