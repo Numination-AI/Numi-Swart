@@ -1,42 +1,38 @@
-# Local inference
+# Local inference only
 
-Numi-Swart now has an optional Candle backend for LLaMA-compatible decoder
-checkpoints. It loads Hugging Face safetensors, loads the checkpoint's native
-Unigram tokenizer, and generates autoregressively with a per-request KV cache.
+Numi-Swart does not call hosted inference providers and does not download model
+weights at runtime. API handlers, CLI generation, perception, and model loading
+operate on local files and in-process Rust backends only.
 
-## Required checkpoint
+## Local text checkpoint
 
-The checkpoint must contain:
+Place these files in `./assets/models/` or set `NUMI_MODEL_DIR` to another
+local directory:
 
-- config.json
-- tokenizer.json whose model type is Unigram
-- model.safetensors, or indexed shards described by model.safetensors.index.json
+- `config.json`
+- `tokenizer.json` with a Unigram model
+- `model.safetensors`, or indexed shards declared in
+  `model.safetensors.index.json`
 
-The config and weights must describe a LLaMA-compatible model. This first
-backend does not load arbitrary Transformer architectures, BPE tokenizers,
-GGUF, or quantized checkpoints.
+The Candle backend currently supports LLaMA-compatible decoder checkpoints with
+Safetensors. It does not load arbitrary Transformer architectures, BPE
+tokenizers, GGUF, or quantized checkpoints.
 
-The current Chikng/Numi-Swart Hugging Face repository is the source-code
-repository and does not contain the required checkpoint files. Upload a real
-checkpoint to a model repository or place the files in a local model directory
-before running inference.
+```sh
+NUMI_MODEL_DIR=./assets/models NUMI_MAX_NEW_TOKENS=128 \
+  cargo run --release --features candle-engine --bin numi-generate -- "Explain a Rust iterator"
+```
 
-## Run from a local checkpoint
+`NUMI_DTYPE` accepts `f32`, `f16`, or `bf16`. CPU inference defaults to
+`f32`. Weights remain resident in memory and a per-request KV cache is used.
 
-    NUMI_MODEL_DIR=/path/to/checkpoint NUMI_MAX_NEW_TOKENS=128 \
-      cargo run --release --features candle-engine --bin numi-generate -- "Explain a Rust iterator"
+## Local perception
 
-## Download from Hugging Face
+Images and screen captures are decoded locally. Without a registered semantic
+checkpoint, Numi-Swart returns measured pixel statistics and explicitly reports
+that object recognition and OCR were not performed. Register a local
+`LocalPerceptionModel` implementation to add semantic vision, OCR, audio,
+video, or document understanding.
 
-    NUMI_MODEL_REPO=owner/model NUMI_MODEL_REVISION=main \
-      HF_TOKEN=your_token_if_the_repo_is_private \
-      cargo run --release --features candle-engine --bin numi-generate -- "Write a Rust function"
-
-HF_HUB_CACHE can override the Hugging Face cache location. NUMI_DTYPE accepts
-f32, f16, or bf16; CPU inference defaults to f32. NUMI_MAX_NEW_TOKENS defaults
-to 128. The generation strategy is deterministic greedy decoding.
-
-Model weights remain resident in memory. The KV cache is allocated per request,
-so separate generations do not reuse each other's attention state. This backend
-is CPU-only in the current build; large checkpoints need substantially more
-RAM than small development machines provide.
+There is no HTTP inference client, hosted provider adapter, credential-based
+fallback, or automatic model download path in the runtime.
