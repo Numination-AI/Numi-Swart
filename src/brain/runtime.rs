@@ -254,6 +254,9 @@ pub struct ActionCandidate {
     pub evidence_strength: f32,
     #[serde(default)]
     pub steps: Vec<String>,
+    /// Evidence IDs that justify offering this action as an alternative.
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -713,9 +716,17 @@ impl BrainRuntime {
 
         let mut ids = std::collections::BTreeSet::new();
         let mut candidates = Vec::with_capacity(turn.alternatives.len());
+        let known_evidence = evidence.iter()
+            .map(|item| item.id.as_str())
+            .collect::<HashSet<_>>();
         for alternative in &turn.alternatives {
             if alternative.id.trim().is_empty() || !ids.insert(alternative.id.clone()) {
                 return Err("Action alternatives must have unique, non-empty IDs.".into());
+            }
+            if alternative.evidence_ids.is_empty()
+                || alternative.evidence_ids.iter().any(|id| !known_evidence.contains(id.as_str()))
+            {
+                continue;
             }
             let action = serde_json::to_string(&alternative.action)
                 .map_err(|error| format!("Could not encode candidate action: {error}"))?;
@@ -728,6 +739,12 @@ impl BrainRuntime {
                 evidence_strength: alternative.evidence_strength,
                 steps: alternative.steps.clone(),
             });
+        }
+
+        if candidates.is_empty() {
+            return Err(
+                "No action alternative cited supporting evidence from the current state.".into()
+            );
         }
 
         let context = evidence.iter().take(12)
@@ -813,7 +830,8 @@ impl BrainRuntime {
                     "cost": "number 0..1",
                     "risk": "number 0..1",
                     "evidence_strength": "number 0..1",
-                    "steps": ["string"]
+                    "steps": ["string"],
+                    "evidence_ids": ["known evidence IDs; at least one required"]
                 }],
                 "action": {
                     "type": "call_tool | ask_user | request_scope_approval | final",
@@ -873,6 +891,7 @@ fn validate_turn(turn: &BrainTurn) -> Result<(), String> {
     for alternative in &turn.alternatives {
         if alternative.id.trim().is_empty() || alternative.id.chars().count() > 128
             || alternative.steps.len() > 24
+            || alternative.evidence_ids.len() > 32
             || alternative.steps.iter().any(|step| step.trim().is_empty() || step.chars().count() > 500)
         {
             return Err("Action alternative has an invalid ID or plan steps.".into());
@@ -1205,7 +1224,8 @@ mod tests {
                         "cost":0.1,
                         "risk":0.1,
                         "evidence_strength":0.7,
-                        "steps":[]
+                        "steps":[],
+                        "evidence_ids":["user-context-1"]
                     },
                     {
                         "id":"strong",
@@ -1214,7 +1234,8 @@ mod tests {
                         "cost":0.1,
                         "risk":0.05,
                         "evidence_strength":1.0,
-                        "steps":[]
+                        "steps":[],
+                        "evidence_ids":["user-context-1"]
                     }
                 ]
             }).to_string()]),
