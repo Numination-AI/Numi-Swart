@@ -600,7 +600,9 @@ impl BrainRuntime {
                     continue;
                 }
             };
-            report.plan = plan;
+            if !plan.is_empty() {
+                report.plan = plan;
+            }
             if let Some((candidate_id, score)) = ranking {
                 report.events.push(BrainEvent::ActionRanked { candidate_id, score });
             }
@@ -844,7 +846,11 @@ impl BrainRuntime {
         let decision = result.decision.ok_or_else(|| {
             "No action alternative passed validation. The model must propose finite scores from 0 to 1.".to_owned()
         })?;
-        let plan = result.plan;
+        let plan = if result.plan.is_empty() {
+            Plan::from_steps(contract.objective.clone(), turn.subgoals.clone(), 24)
+        } else {
+            result.plan
+        };
         let action = serde_json::from_str::<BrainAction>(&decision.action)
             .map_err(|error| format!("The selected action was not valid: {error}"))?;
         Ok((action, Some((decision.candidate_id, decision.score)), plan))
@@ -1794,6 +1800,87 @@ mod tests {
         assert!(report.events.iter().any(|event| matches!(
             event,BrainEvent::Verification{passed:false,..}
         )));
+    }
+
+    #[test]
+    fn chosen_alternative_falls_back_to_model_subgoals_when_steps_are_empty() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Answer from the supplied result",
+                "subgoals":["Inspect the supplied result","Check the answer against evidence"],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"Choose the evidence-backed answer",
+                "action":{"type":"ask_user","question":"fallback"},
+                "alternatives":[{
+                    "id":"answer",
+                    "action":{"type":"final","answer":"The test returned 3.","evidence_ids":["user-context-1"]},
+                    "expected_value":0.9,
+                    "cost":0.1,
+                    "risk":0.1,
+                    "evidence_strength":1.0,
+                    "steps":[],
+                    "evidence_ids":["user-context-1"]
+                }]
+            }).to_string()]),
+        };
+        let report = BrainRuntime.run(
+            &model,&mut NoTools,&PassingVerifier,contract(),None,None,
+            ReasoningBudget::default(),
+        ).expect("brain run");
+        assert_eq!(report.status,BrainRunStatus::Completed);
+        assert_eq!(report.plan.steps.len(),2);
+        assert_eq!(report.plan.steps[0].description,"Inspect the supplied result");
+    }
+
+    #[test]
+    fn empty_later_plan_does_not_erase_the_plan_or_its_prompt_context() {
+        struct InspectTool;
+        impl ToolExecutor for InspectTool {
+            fn available_tools(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name:"inspect".into(),
+                    description:"Return a bounded test observation".into(),
+                    requires_confirmation:false,
+                }]
+            }
+            fn authorize(
+                &self,_contract:&TaskContract,_tool:&ToolSpec,_purpose:&str,_arguments:&Value,
+            )->Result<(),String>{Ok(())}
+            fn execute(&mut self,_name:&str,_arguments:Value)->Result<Value,String>{
+                Ok(json!({"observed":"inspection complete"}))
+            }
+        }
+
+        let model=PromptRecordingModel {
+            outputs:std::cell::RefCell::new(vec![
+                json!({
+                    "intent_summary":"Inspect before answering",
+                    "subgoals":["Inspect the supplied result","Use the observation to answer"],
+                    "hypotheses":[],
+                    "unknowns":[],
+                    "decision_summary":"Collect one tool observation",
+                    "action":{"type":"call_tool","name":"inspect","arguments":{},"purpose":"inspect the test result"}
+                }).to_string(),
+                json!({
+                    "intent_summary":"Answer from collected evidence",
+                    "subgoals":[],
+                    "hypotheses":[],
+                    "unknowns":[],
+                    "decision_summary":"Use the collected observation",
+                    "action":{"type":"final","answer":"The inspection completed.","evidence_ids":["user-context-1","tool-observation-1"]}
+                }).to_string()
+            ]),
+            prompts:std::cell::RefCell::new(Vec::new()),
+        };
+        let report=BrainRuntime.run(
+            &model,&mut InspectTool,&PassingVerifier,contract(),None,None,
+            ReasoningBudget{max_cycles:2,max_model_calls:2,..ReasoningBudget::default()},
+        ).expect("two-cycle plan run");
+        assert_eq!(report.status,BrainRunStatus::Completed);
+        assert_eq!(report.plan.steps.len(),2);
+        assert_eq!(report.plan.steps[0].description,"Inspect the supplied result");
+        assert!(model.prompts.borrow()[1].contains("Inspect the supplied result"));
     }
 
 }
