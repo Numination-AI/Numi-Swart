@@ -293,6 +293,8 @@ pub enum BrainRunStatus {
 pub enum BrainEvent {
     MemoryRecalled { count: usize },
     MemoryRetrievalFailed { reason: String },
+    LessonStored,
+    MemoryLessonWriteFailed { reason: String },
     ModelTurn { cycle: usize, summary: String },
     ActionRanked { candidate_id: String, score: f32 },
     ModelOutputRejected { cycle: usize, reason: String },
@@ -698,7 +700,12 @@ impl BrainRuntime {
                                 "Verified task outcome. Objective: {}. Decision summary: {}",
                                 report.contract.objective, turn.decision_summary
                             );
-                            let _ = memory.remember_verified_lesson(&lesson);
+                            match memory.remember_verified_lesson(&lesson) {
+                                Ok(()) => report.events.push(BrainEvent::LessonStored),
+                                Err(reason) => report.events.push(BrainEvent::MemoryLessonWriteFailed {
+                                    reason,
+                                }),
+                            }
                         }
                         break;
                     }
