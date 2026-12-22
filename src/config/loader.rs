@@ -85,8 +85,8 @@ impl Default for ModelSettings {
         Self {
             architecture: "decoder_only_transformer".into(),
             provider: "local".into(),
-            repository: "local-checkpoint".into()
-            revision: "local".into()
+            repository: "local-checkpoint".into(),
+            revision: "local".into(),
             weights_dir: "./assets/models".into(),
             max_context_tokens: 2048,
         }
