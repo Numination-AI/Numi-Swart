@@ -1078,6 +1078,68 @@ mod tests {
     }
 
     #[test]
+    fn prompt_context_keeps_recent_relevant_tool_evidence() {
+        let mut task = contract();
+        task.objective = "Inspect parser compilation".into();
+        let mut beliefs = BeliefState::default();
+        for index in 0..32 {
+            beliefs.add_evidence(Evidence {
+                id: format!("evidence-{index}"),
+                content: if index == 31 {
+                    "Parser compilation completed without errors".into()
+                } else {
+                    format!("Unrelated historical observation {index}")
+                },
+                source: "test".into(),
+                kind: EvidenceKind::ToolObservation,
+            });
+        }
+        let report = BrainRunReport {
+            status: BrainRunStatus::BudgetExhausted,
+            contract: task,
+            intent_summary: String::new(),
+            subgoals: Vec::new(),
+            beliefs,
+            claims: Vec::new(),
+            final_answer: None,
+            pending_question: None,
+            pending_approval: None,
+            verification_failures: Vec::new(),
+            events: Vec::new(),
+            cycles: 0,
+            model_calls: 0,
+            tool_calls: 0,
+            generated_tokens: 0,
+        };
+        let selected = select_prompt_evidence(&report, 8);
+        assert_eq!(selected.len(), 8);
+        assert!(selected.iter().any(|item| item.id == "evidence-31"));
+    }
+
+    #[test]
+    fn final_answer_must_cite_evidence_when_state_is_not_empty() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"Attempt an uncited final answer",
+                "action":{"type":"final","answer":"The test returned 3.","evidence_ids":[]}
+            }).to_string()]),
+        };
+        let mut budget = ReasoningBudget::default();
+        budget.max_cycles = 1;
+        let report = BrainRuntime.run(
+            &model, &mut NoTools, &PassingVerifier, contract(), None, None, budget,
+        ).expect("brain run");
+        assert_ne!(report.status, BrainRunStatus::Completed);
+        assert!(report.verification_failures.iter().any(|reason| {
+            reason.contains("must cite evidence")
+        }));
+    }
+
+    #[test]
     fn accepts_only_observation_claims_with_known_evidence() {
         let model = MockModel {
             outputs: std::cell::RefCell::new(vec![json!({
