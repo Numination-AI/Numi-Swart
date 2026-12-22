@@ -16,7 +16,6 @@ use candle_transformers::{
     generation::{LogitsProcessor, Sampling},
     models::llama::{Cache, Llama, LlamaConfig, LlamaEosToks},
 };
-use hf_hub::HFClientSync;
 use numi_tokenizer::UnigramTokenizer;
 use serde::Deserialize;
 
@@ -50,67 +49,6 @@ impl CandleLlamaEngine {
         let config_path = directory.join("config.json");
         let tokenizer_path = directory.join("tokenizer.json");
         let weight_files = local_weight_files(directory)?;
-        Self::from_files(
-            &config_path,
-            &tokenizer_path,
-            &weight_files,
-            device,
-            dtype,
-            max_context_tokens,
-        )
-    }
-
-    /// Download/cache a Hugging Face model and load it into Candle.
-    /// hf-hub reads HF_TOKEN and HF_HUB_CACHE from the environment.
-    pub fn from_huggingface(
-        repository: &str,
-        revision: &str,
-        device: Device,
-        dtype: DType,
-        max_context_tokens: usize,
-    ) -> Result<Self, InferenceError> {
-        let (owner, name) = hf_hub::split_id(repository);
-        if owner.is_empty() || name.is_empty() {
-            return Err(backend_error(
-                "Hugging Face model ID must use owner/repository format",
-            ));
-        }
-
-        let client = HFClientSync::new().map_err(|error| backend_error(error.to_string()))?;
-        let repo = client.model(owner, name);
-        let download = |filename: &str| {
-            repo.download_file()
-                .filename(filename)
-                .maybe_revision(Some(revision.to_owned()))
-                .send()
-        };
-
-        let config_path = download("config.json")
-            .map_err(|error| backend_error(format!("cannot download config.json: {error}")))?;
-        let tokenizer_path = download("tokenizer.json")
-            .map_err(|error| backend_error(format!("cannot download tokenizer.json: {error}")))?;
-
-        let weight_files = match download("model.safetensors.index.json") {
-            Ok(index_path) => {
-                let names = indexed_shard_names(&index_path)?;
-                names
-                    .iter()
-                    .map(|filename| {
-                        download(filename).map_err(|error| {
-                            backend_error(format!(
-                                "cannot download safetensors shard {filename}: {error}"
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            }
-            Err(_) => vec![download("model.safetensors").map_err(|error| {
-                backend_error(format!(
-                    "cannot download model.safetensors or its shard index: {error}"
-                ))
-            })?],
-        };
-
         Self::from_files(
             &config_path,
             &tokenizer_path,
