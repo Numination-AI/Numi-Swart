@@ -142,8 +142,18 @@ independent measurements.
 `ReasoningBudget` caps cycles, model calls, generated tokens per call and in
 total, context tokens, tool calls, and evidence items. Model-turn text, action
 arguments, hypotheses, claims, and tool observations also have size limits.
-Prompt evidence is ranked by task-term overlap and recency, retaining initial
-context anchors so recent tool output is not crowded out by old history.
+
+Before generation, Brain counts the serialized prompt with the configured
+tokenizer. `LocalBrainGenerator` uses the actual Unigram tokenizer; other
+generator adapters may override `BrainGenerator::count_tokens`. When the
+prompt is too large, Brain rebuilds it through progressively smaller
+projections of tools, evidence, hypotheses, claims, and verification failures.
+It does not silently cut the task contract or send a prompt that still exceeds
+the budget; it returns a blocked run with the measured count.
+
+Prompt evidence is ranked by task-term overlap and recency, retaining up to four
+initial context anchors so recent and relevant tool observations have room.
+This avoids letting old context consume every evidence slot.
 
 ## Wiring
 
