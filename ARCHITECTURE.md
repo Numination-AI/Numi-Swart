@@ -20,11 +20,11 @@ Hugging Face is the initial model distribution and artifact provider. It is not 
 - Neural architecture: decoder-only Transformer.
 - Initial neural engine: Candle, behind the optional `candle-engine` feature.
 - Tokenization: Unigram; runtime loads Hugging Face tokenizer JSON.
-- Provider: Hugging Face Hub for model artifacts; optional Inference Providers for vision-language inference.
+- Model source: local checkpoint directories only; no hosted inference providers or runtime downloads.
 - Memory: SQLite persistence with lexical scoring plus optional cosine similarity over supplied embeddings.
 - API: Axum on Tokio; streaming will be connected when generation exists.
 - Configuration: JSON files with environment overrides for host, port, and config path.
-- Perception: local PNG/JPEG/WebP pixel analysis, optional Hugging Face vision-language inference, bounded spatial observations, short-lived session memory, and typed evidence handoff to Brain. Audio/video understanding and live capture remain pending.
+- Perception: local PNG/JPEG/WebP pixel analysis and a registry for in-process local model backends across image, screen, audio, video, and document modalities. No remote inference adapter or runtime model downloader is included.
 - Reasoning: task-contract preservation, evidence-backed hypotheses, alternative action ranking, bounded tool use, approval gates, independent verification, and verified episodic lessons.
 
 ## Workspace boundaries
@@ -51,9 +51,9 @@ Hugging Face is the initial model distribution and artifact provider. It is not 
 - `numi-tokenizer`: validates, loads, encodes, and decodes Unigram tokenizer files. The Rust training configuration exists, but the actual Unigram training loop is still pending.
 - `numi-memory`: SQLite storage, CRUD, lexical ranking, embedding persistence, cosine similarity, and hybrid ranking.
 - `src/model`: Transformer configuration, weight manifest, and generation-backend contract. A complete Candle decoder and weight loader are still pending.
-- `src/providers/huggingface`: repository identity and future Hub download/cache integration.
+- `src/providers`: removed; model checkpoints are resolved only from local directories.
 - `src/brain`: structured reasoning runtime, intent contract, beliefs, action ranking, tool authorization, bounded execution, verification, and memory adapter. `run_with_evidence` accepts trusted, source-labelled observations without misclassifying them as user text.
-- `src/perception`: image decoding and color statistics, optional visual-language semantic backend, typed spatial observations, and bounded handoff to Brain. The library never activates a camera or microphone and does not fetch user-provided URLs.
+- `src/perception`: local image decoding, measured pixel statistics, typed inputs, short-lived session context, Brain evidence handoff, and a registry that accepts locally loaded modality models. No camera or microphone is activated automatically.
 - `src/core`: conversation context and orchestration boundary.
 - `src/api`: health and model metadata endpoints plus an image-perception endpoint. Generation and SSE routes must not report success until a decoder backend is loaded.
 - `src/training`: Rust-native training environments and data-generation components.
@@ -67,22 +67,22 @@ Hugging Face is the initial model distribution and artifact provider. It is not 
 | `tracing`, `tracing-subscriber` | Diagnostics | Core |
 | `axum`, `tokio` | HTTP API and async runtime | `api` feature |
 | `image` | Local PNG/JPEG/WebP decoding and pixel sampling | Core |
-| `reqwest`, `base64` | Optional Hugging Face Inference Providers vision requests | `hf-vision` feature |
+| `base64` | Local image API payload decoding | `api` feature |
 | `tokenizers` | Unigram tokenizer runtime | Tokenizer crate |
 | `rusqlite` | SQLite local memory | Memory crate |
 | `uuid` | Memory identifiers | Memory crate |
-| `hf-hub` | Hugging Face downloads | `huggingface` feature |
+| `image` | Local PNG/JPEG/WebP decoding | Core |
 | `candle-core`, `candle-nn`, `candle-transformers` | Tensor and neural backend | `candle-engine` feature |
 | `safetensors` | Tensor weight format | `candle-engine` feature |
 | `tempfile` | Isolated tests | Development only |
 
-Hosted Hugging Face vision inference and Candle are optional features; the local pixel analyzer does not need a token or a network connection.
+Candle is an optional local inference feature. Runtime inference and checkpoint loading do not use network access.
 
 ## Multimodal perception
 
-Perception follows an input -> validation -> local image analysis -> optional
-vision-language model -> structured observation -> short-term session -> Brain
-evidence pipeline.
+Perception follows an input -> validation -> registered local model -> structured
+observation -> short-term session -> Brain evidence pipeline. Image pixel statistics
+remain available as a local fallback.
 
 - Inputs are supplied explicitly by an API caller or platform adapter. The
   crate itself does not activate a camera, microphone, screen capture,
@@ -125,12 +125,7 @@ The model targets are inspired by public descriptions, not reverse-engineered pr
 - **Claude Opus 5.6** and **Opus 5.5** are comparison references for visual grounding, spatial awareness, dense charts/documents, diagrams, and 3D/visual reasoning. Their documented vision interface accepts text and images and returns text; it is not a continuous native audio/video transport. See [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview), [Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview), and [Anthropic's release notes](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6).
 - The public **Google Project Astra** work is a separate reference for natural real-time dialogue, context-aware interaction, visual grounding, tool use, and multimodal memory: [Google DeepMind](https://deepmind.google/models/project-astra/).
 
-These proprietary models are comparison references, not Hugging Face
-checkpoints. Numi-Swart uses an actually available Qwen3-VL checkpoint through
-Inference Providers for hosted semantics; it does not pretend to load Opus or
-Astra weights. Local pixel analysis works without a hosted model. Video/audio
-inference, OCR-specific post-processing, speech recognition, and live media
-transport remain separate engineering tasks. See assets/models/FRONTIER_TARGETS.md.
+These proprietary models are capability references only. Numi-Swart does not call Astra, Opus, Qwen-hosted services, or any remote inference endpoint. Its runtime accepts local checkpoint implementations and never downloads weights automatically. Full local OCR, object detection, audio transcription, video decoding, and multimodal neural encoders remain separate implementation tasks. See assets/models/FRONTIER_TARGETS.md.
 
 ## Memory design
 
