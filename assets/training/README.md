@@ -1,9 +1,13 @@
 # Numi-Swart seed training data
 
-- `swart_coder_seed.jsonl`: ejemplos de decisiones del agente Coder. La respuesta assistant es un objeto JSON serializado.
-- `swart_interaction_seed.jsonl`: conversación normal de asistencia técnica. La respuesta assistant es lenguaje natural.
-- Cada línea es un objeto JSON con `messages`, compatible con el lector de datos actual.
+- `swart_coder_seed.jsonl`: 16 ejemplos iniciales de acciones del agente Coder.
+- `swart_interaction_seed.jsonl`: 16 ejemplos iniciales de conversación técnica.
+- `swart_capabilities_seed.jsonl`: 86 ejemplos, uno por cada competencia del catálogo.
+- `SWART_SKILL_MAP.json`: inventario estructurado de las 86 competencias y dependencias.
+- Cada JSONL contiene `messages`; metadata identifica la competencia y se excluye de la pérdida.
 
-Estos ejemplos son un primer conjunto de enseñanza, no un dataset grande ni una garantía de rendimiento. Mantén train y evaluación separados. Consulta `docs/TRAINING_CURRICULUM.md` antes de entrenar: en JSONL ChatML el trainer usa system/user como contexto y calcula la pérdida solo sobre la última respuesta assistant.
+El trainer usa system/user como contexto y calcula la pérdida solo sobre la última respuesta assistant. Estos ejemplos son semillas pequeñas, no una base de conocimiento completa ni una garantía de dominio.
 
-No añadas secretos, tokens, datos personales, código propietario sin autorización ni respuestas del conjunto de evaluación retenido.
+Consulta `docs/SKILL_CATALOG.md` y `docs/TRAINING_CURRICULUM.md`. Antes de afirmar que una competencia está aprendida, amplía los ejemplos, crea una evaluación separada y verifica resultados reales.
+
+No incluyas secretos, tokens, datos personales, código propietario sin autorización ni respuestas del conjunto de evaluación retenido.

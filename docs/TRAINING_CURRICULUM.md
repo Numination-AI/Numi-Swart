@@ -46,3 +46,6 @@ wc -l assets/training/swart_interaction_seed.jsonl
 ```
 
 No ejecutar todavía un entrenamiento largo con el modelo scratch diminuto y llamar al resultado un modelo Coder competente. Primero hay que mejorar la función objetivo y la capacidad del modelo.
+
+## Ampliación a 86 competencias
+El catálogo completo y sus dependencias se documentan en `docs/SKILL_CATALOG.md` y `assets/training/SWART_SKILL_MAP.json`. El corpus `swart_capabilities_seed.jsonl` contiene una muestra por competencia, desde Python y Rust hasta matemáticas, conversación y conocimiento general. Es una semilla de cobertura, no evidencia de dominio. Mantén una evaluación independiente por competencia y conecta herramientas reales para tareas que requieren ejecución.

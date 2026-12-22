@@ -67,7 +67,7 @@ cargo run --release --features candle-engine \
   --example examine_store_scratch -- /content/numi-scratch
 ```
 
-El examen de 12 casos sigue siendo un conjunto de evaluación separado. No se
+El examen de 12 casos sigue siendo un conjunto de evaluación separado. El corpus general de 86 competencias se encuentra en `assets/training/swart_capabilities_seed.jsonl` y su catálogo en `docs/SKILL_CATALOG.md`. No se
 deben añadir sus respuestas esperadas al JSONL de entrenamiento. Para enseñar
 decisiones de tienda hacen falta escenarios de entrenamiento distintos y más
 numerosos; el dataset de carros solo enseña el dominio sintético de los replays.
