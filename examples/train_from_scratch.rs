@@ -4,7 +4,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     use candle_core::Device;
     use numi_swart::training::{NeuralTrainingConfig, train_from_jsonl};
-    use numi_swart::model::scratch::ScratchModelConfig;
 
     let mut args = env::args().skip(1);
     let dataset = args.next().ok_or(
