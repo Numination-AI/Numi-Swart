@@ -19,11 +19,22 @@ impl TaskContract {
         if self.objective.trim().is_empty() {
             return Err("task objective cannot be empty");
         }
-        if self.constraints.iter().any(|item| item.trim().is_empty())
-            || self.acceptance_criteria.iter().any(|item| item.trim().is_empty())
-            || self.exclusions.iter().any(|item| item.trim().is_empty())
+        if self.objective.chars().count() > 8_000
+            || self.constraints.len() > 64
+            || self.acceptance_criteria.len() > 64
+            || self.exclusions.len() > 64
+            || self.context.len() > 128
         {
-            return Err("contract entries cannot be empty");
+            return Err("task contract exceeds configured size limits");
+        }
+        if self.constraints.iter()
+            .chain(self.acceptance_criteria.iter())
+            .chain(self.exclusions.iter())
+            .any(|item| item.trim().is_empty() || item.chars().count() > 2_000)
+            || self.context.iter()
+                .any(|item| item.trim().is_empty() || item.chars().count() > 8_000)
+        {
+            return Err("contract entries must be non-empty and within character limits");
         }
         Ok(())
     }
