@@ -84,9 +84,9 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             architecture: "decoder_only_transformer".into(),
-            provider: "huggingface".into(),
-            repository: "Chikng/Numi-Swart".into(),
-            revision: "main".into(),
+            provider: "local".into()
+            repository: "local-checkpoint".into()
+            revision: "local".into()
             weights_dir: "./assets/models".into(),
             max_context_tokens: 2048,
         }
