@@ -34,8 +34,8 @@
     "self_reflect": true
   },
   "perception": {
-    "enabled": false,
-    "images_enabled": false,
+    "enabled": true,
+    "images_enabled": true,
     "audio_enabled": false,
     "video_enabled": false,
     "screen_enabled": false,
@@ -47,7 +47,8 @@
       "max_duration_ms": 120000,
       "max_observations": 512,
       "max_session_results": 24,
-      "max_context_chars": 12288
+      "max_context_chars": 12288,
+      "max_image_pixels": 40000000
     }
   }
 }

@@ -187,9 +187,9 @@ fn validate_image_payload(
 ) -> Result<(), PerceptionError> {
     ensure_non_empty(media)?;
     let mime = normalized_mime(&media.mime_type);
-    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/avif") {
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
         return Err(PerceptionError::InvalidInput(format!(
-            "unsupported {label} MIME type '{}'",
+            "unsupported {label} MIME type '{}'; supported formats are PNG, JPEG, and WebP",
             media.mime_type
         )));
     }
@@ -335,6 +335,7 @@ mod tests {
                     observation_ids: vec!["object-a".into(), "object-b".into()],
                 }],
                 warnings: Vec::new(),
+                visual: None,
             })
         }
     }
@@ -367,8 +368,13 @@ mod tests {
     }
 
     #[test]
-    fn non_text_modalities_are_disabled_by_default() {
-        let pipeline = PerceptionPipeline::new(TestBackend, PerceptionConfig::default());
+    fn image_perception_is_disabled_only_when_explicitly_configured() {
+        let config = PerceptionConfig {
+            enabled: false,
+            images_enabled: false,
+            ..PerceptionConfig::default()
+        };
+        let pipeline = PerceptionPipeline::new(TestBackend, config);
         let input = Input::Image(ImageInput {
             media: MediaPayload::new("image/png", vec![1]),
             captured_at_ms: None,
@@ -405,7 +411,6 @@ mod tests {
                 if message.contains("timestamps")
         ));
     }
-
 
     #[test]
     fn image_alt_text_uses_the_text_budget_not_the_media_budget() {

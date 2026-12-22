@@ -100,6 +100,37 @@ impl PerceptionSession {
                 self.limits.max_context_chars,
             );
 
+            if let Some(visual) = &entry.result.visual {
+                let colors = visual
+                    .dominant_colors
+                    .iter()
+                    .take(4)
+                    .map(|color| format!("{} ({:.0}%)", color.hex, color.share * 100.0))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                append_bounded(
+                    &mut output,
+                    &format!(
+                        "  [pixels {}x{}] average={} palette={}",
+                        visual.width, visual.height, visual.average_hex, colors
+                    ),
+                    self.limits.max_context_chars,
+                );
+                let grid = visual
+                    .color_grid
+                    .iter()
+                    .map(|cell| format!("({},{})={}", cell.column, cell.row, cell.hex))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !grid.is_empty() {
+                    append_bounded(
+                        &mut output,
+                        &format!("  [4x4 color grid] {grid}"),
+                        self.limits.max_context_chars,
+                    );
+                }
+            }
+
             for event in &entry.result.timeline {
                 append_bounded(
                     &mut output,
@@ -201,6 +232,7 @@ mod tests {
                 observation_ids: vec!["car".into(), "turn".into()],
             }],
             warnings: Vec::new(),
+            visual: None,
         }
     }
 
@@ -219,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn context_card_contains_temporal_and_visual_context_with_a_hard_limit() {
+    fn context_card_contains_temporal_context_with_a_hard_limit() {
         let limits = PerceptionLimits {
             max_context_chars: 120,
             ..PerceptionLimits::default()

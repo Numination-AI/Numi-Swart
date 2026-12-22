@@ -3,9 +3,6 @@ use serde::{Deserialize, Serialize};
 use super::Modality;
 
 /// Feature switches and resource budgets for the perception subsystem.
-///
-/// Every non-text modality is opt-in. Text remains available when perception
-/// is disabled so existing text-only deployments keep working.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PerceptionConfig {
@@ -21,8 +18,8 @@ pub struct PerceptionConfig {
 impl Default for PerceptionConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            images_enabled: false,
+            enabled: true,
+            images_enabled: true,
             audio_enabled: false,
             video_enabled: false,
             screen_enabled: false,
@@ -63,6 +60,8 @@ pub struct PerceptionLimits {
     pub max_session_results: usize,
     /// Maximum number of Unicode characters included in a Brain context card.
     pub max_context_chars: usize,
+    /// Maximum decoded source-image pixels (width multiplied by height).
+    pub max_image_pixels: u64,
 }
 
 impl Default for PerceptionLimits {
@@ -75,6 +74,7 @@ impl Default for PerceptionLimits {
             max_observations: 512,
             max_session_results: 24,
             max_context_chars: 12 * 1024,
+            max_image_pixels: 40_000_000,
         }
     }
 }
@@ -88,9 +88,35 @@ impl PerceptionLimits {
             || self.max_observations == 0
             || self.max_session_results == 0
             || self.max_context_chars == 0
+            || self.max_image_pixels == 0
         {
             return Err("all perception limits must be greater than zero");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PerceptionConfig, PerceptionLimits};
+
+    #[test]
+    fn image_perception_is_available_but_unimplemented_modalities_stay_disabled() {
+        let config = PerceptionConfig::default();
+        assert!(config.enabled);
+        assert!(config.images_enabled);
+        assert!(!config.audio_enabled);
+        assert!(!config.video_enabled);
+        assert!(!config.screen_enabled);
+        assert!(!config.documents_enabled);
+    }
+
+    #[test]
+    fn rejects_zero_pixel_budget() {
+        let limits = PerceptionLimits {
+            max_image_pixels: 0,
+            ..PerceptionLimits::default()
+        };
+        assert!(limits.validate().is_err());
     }
 }

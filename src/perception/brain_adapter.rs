@@ -3,7 +3,7 @@ use crate::brain::{Evidence, EvidenceKind};
 use super::session::PerceptionSession;
 
 /// Converts one temporal session into bounded, source-labelled Brain evidence.
-/// The session itself never gives Brain access to raw media bytes.
+/// Raw media bytes are never copied into Brain memory.
 pub fn session_evidence(session: &PerceptionSession) -> Vec<Evidence> {
     let mut evidence = Vec::new();
 
@@ -16,6 +16,42 @@ pub fn session_evidence(session: &PerceptionSession) -> Vec<Evidence> {
             source: source.clone(),
             kind: EvidenceKind::PerceptionObservation,
         });
+
+        if let Some(visual) = &entry.result.visual {
+            evidence.push(Evidence {
+                id: format!("{prefix}-visual-metrics"),
+                content: format!(
+                    "Image {}x{} pixels; average color {}; brightness {:.3}; contrast {:.3}",
+                    visual.width, visual.height, visual.average_hex,
+                    visual.brightness, visual.contrast
+                ),
+                source: source.clone(),
+                kind: EvidenceKind::PerceptionObservation,
+            });
+            for (index, color) in visual.dominant_colors.iter().enumerate() {
+                evidence.push(Evidence {
+                    id: format!("{prefix}-dominant-color-{index}"),
+                    content: format!(
+                        "Dominant color {} RGB({},{},{}) covers {:.1}% of sampled pixels",
+                        color.hex, color.rgb[0], color.rgb[1], color.rgb[2],
+                        color.share * 100.0
+                    ),
+                    source: source.clone(),
+                    kind: EvidenceKind::PerceptionObservation,
+                });
+            }
+            for (index, region) in visual.color_grid.iter().enumerate() {
+                evidence.push(Evidence {
+                    id: format!("{prefix}-color-grid-{index}"),
+                    content: format!(
+                        "Average color in image grid cell column {}, row {} is {}",
+                        region.column, region.row, region.hex
+                    ),
+                    source: source.clone(),
+                    kind: EvidenceKind::PerceptionObservation,
+                });
+            }
+        }
 
         for observation in &entry.result.observations {
             let region = observation
@@ -80,8 +116,8 @@ mod tests {
     use crate::{
         brain::EvidenceKind,
         perception::{
-            Modality, Observation, ObservationKind, PerceptionLimits, PerceptionResult,
-            PerceptionSession, TemporalEvent,
+            ColorSample, Modality, Observation, ObservationKind, PerceptionLimits,
+            PerceptionResult, PerceptionSession, TemporalEvent, VisualAnalysis,
         },
     };
 
@@ -106,6 +142,7 @@ mod tests {
                 observation_ids: vec!["gesture".into()],
             }],
             warnings: Vec::new(),
+            visual: None,
         };
         let mut session =
             PerceptionSession::new("test-camera", PerceptionLimits::default()).expect("session");
@@ -118,5 +155,39 @@ mod tests {
                 && item.source == "perception/video"
         }));
         assert!(evidence.iter().any(|item| item.id == "perception-test-camera-0-event-0"));
+    }
+
+    #[test]
+    fn exports_measured_colors_as_brain_evidence() {
+        let result = PerceptionResult {
+            modality: Modality::Image,
+            summary: "A mostly red image".into(),
+            observations: Vec::new(),
+            spatial_relations: Vec::new(),
+            timeline: Vec::new(),
+            warnings: Vec::new(),
+            visual: Some(VisualAnalysis {
+                width: 10,
+                height: 10,
+                average_rgb: [250, 10, 10],
+                average_hex: "#FA0A0A".into(),
+                dominant_colors: vec![ColorSample {
+                    rgb: [252, 12, 12],
+                    hex: "#FC0C0C".into(),
+                    share: 0.9,
+                }],
+                brightness: 0.2,
+                contrast: 0.1,
+                color_grid: Vec::new(),
+            }),
+        };
+        let mut session =
+            PerceptionSession::new("camera", PerceptionLimits::default()).expect("session");
+        session.record(result).expect("record");
+        let evidence = session_evidence(&session);
+        assert!(evidence.iter().any(|item| {
+            item.id == "perception-camera-0-dominant-color-0"
+                && item.content.contains("#FC0C0C")
+        }));
     }
 }

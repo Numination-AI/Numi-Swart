@@ -52,21 +52,41 @@ and a useful comparison baseline for the 5.6 capability improvements.
 Public reference:
 https://claude.com/changelog/claude-opus-5-5
 
+## Runtime vision model: Qwen3-VL-8B-Instruct
+
+Qwen3-VL-8B-Instruct is an actual open-weight vision-language model repository
+on Hugging Face with the image-text-to-text task and a live Inference Provider.
+The current default runtime provider is parasail.
+
+Model:
+https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
+
+The model can produce semantic visual descriptions, objects, text regions,
+interface elements, and spatial observations. This is an external hosted
+inference call, not a local Numi-Swart neural visual encoder. Set HF_TOKEN
+with Inference Providers permission and optionally override the provider/model
+using NUMI_VISION_MODEL.
+
 ## Model availability boundary
 
 Opus 5.6/5.5 and GPT Astra are proprietary hosted models, not Hugging Face
 weight repositories that this project can download as its own checkpoints.
-They are capability references and evaluation baselines only. Numi-Swart keeps
-its configured Hugging Face provider and must use an actual compatible
-open-weight multimodal repository before enabling a non-text modality.
-
+They are capability references and evaluation baselines only. Qwen3-VL is the
+currently selected, actually available Hugging Face vision-language model.
 Do not set model.repository to a Claude or Astra model name and do not report
-these reference models as loaded Numi-Swart backends.
+those reference models as loaded Numi-Swart backends.
 
 ## Current implementation status
 
-The Rust perception contracts, input validation, result validation, temporal
-schema, and spatial-relation schema are implemented. Actual visual/audio
-inference, OCR, speech recognition, video decoding, and live device capture
-still require a selected Hugging Face checkpoint and concrete backend adapter.
-All non-text modality flags therefore remain disabled by default.
+Implemented in Rust:
+
+- Local PNG/JPEG/WebP decoding and bounded pixel sampling.
+- Image width/height, average RGB/hex color, dominant palette, luminance,
+  contrast, and a 4x4 color grid.
+- Optional Qwen3-VL semantic inference through Hugging Face Inference Providers.
+- Structured object/spatial output validation and Brain evidence export.
+- POST /v1/perception/image API route.
+
+Still pending: video/audio inference, OCR-specific post-processing, speech
+recognition, and live device capture. The corresponding input contracts do not
+mean those runtime capabilities are already implemented.

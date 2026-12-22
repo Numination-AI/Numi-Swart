@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::visual::VisualAnalysis;
+
 /// Origin modality of an input or normalized observation.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -108,6 +110,9 @@ pub struct PerceptionResult {
     pub spatial_relations: Vec<SpatialRelation>,
     pub timeline: Vec<TemporalEvent>,
     pub warnings: Vec<String>,
+    /// Measured locally from decoded pixels; absent on non-image inputs.
+    #[serde(default)]
+    pub visual: Option<VisualAnalysis>,
 }
 
 impl PerceptionResult {
@@ -133,6 +138,9 @@ impl PerceptionResult {
             || self.warnings.len() > max_observations
         {
             return Err("perception output contains too many relations, events, or warnings".into());
+        }
+        if let Some(visual) = &self.visual {
+            visual.validate()?;
         }
 
         let mut ids = std::collections::HashSet::with_capacity(self.observations.len());
