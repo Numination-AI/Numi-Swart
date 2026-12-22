@@ -19,7 +19,7 @@ const INDEXED_EXTENSIONS: &[&str] = &[
 
 const IGNORED_DIRECTORIES: &[&str] = &[
     ".git", "target", "node_modules", ".venv", "venv", "__pycache__",
-    "dist", "build", ".dart_tool", ".gradle", ".next", "vendor",
+    "dist", "build", ".dart_tool", ".gradle", ".next", "vendor", ".ssh", ".aws", ".gnupg",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -212,6 +212,21 @@ fn scan_directory(
 }
 
 fn is_indexable(path: &Path) -> bool {
+    let name = path.file_name().and_then(|value| value.to_str())
+        .unwrap_or_default().to_ascii_lowercase();
+    let template_env = name == ".env.example" || name == ".env.template";
+    if (name == ".env" || (name.starts_with(".env.") && !template_env))
+        || name.contains("secret")
+        || name.contains("credential")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || name.ends_with(".p12")
+        || name.ends_with(".pfx")
+        || name == "id_rsa"
+        || name == "id_ed25519"
+    {
+        return false;
+    }
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(|extension| INDEXED_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
@@ -498,4 +513,19 @@ tempfile = "3"
         assert_eq!(index.files.len(), 0);
         assert_eq!(index.skipped_files, 1);
     }
+    #[test]
+    fn excludes_env_files_and_private_key_material() {
+        let directory = tempfile::tempdir().expect("workspace");
+        std::fs::write(directory.path().join(".env"), "TOKEN=secret").unwrap();
+        std::fs::write(directory.path().join("credentials.json"), "{}").unwrap();
+        std::fs::write(directory.path().join("id_ed25519"), "private key").unwrap();
+        std::fs::write(directory.path().join(".env.example"), "TOKEN=replace-me").unwrap();
+        std::fs::write(directory.path().join("src.rs"), "pub fn safe() {}").unwrap();
+        let index = WorkspaceIndex::build(directory.path(), IndexLimits::default()).unwrap();
+        assert!(!index.files.iter().any(|file| file.path == ".env"));
+        assert!(!index.files.iter().any(|file| file.path == "credentials.json"));
+        assert!(!index.files.iter().any(|file| file.path == "id_ed25519"));
+        assert!(index.files.iter().any(|file| file.path == ".env.example"));
+    }
+
 }
