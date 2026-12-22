@@ -111,9 +111,16 @@ pub struct PerceptionResult {
 }
 
 impl PerceptionResult {
-    pub fn validate(&self, max_observations: usize) -> Result<(), String> {
+    pub fn validate(
+        &self,
+        max_observations: usize,
+        max_text_bytes: usize,
+    ) -> Result<(), String> {
         if self.summary.trim().is_empty() {
             return Err("perception summary cannot be empty".into());
+        }
+        if self.summary.len() > max_text_bytes {
+            return Err("perception summary exceeds the configured text limit".into());
         }
         if self.observations.len() > max_observations {
             return Err(format!(
@@ -121,14 +128,26 @@ impl PerceptionResult {
                 self.observations.len()
             ));
         }
+        if self.spatial_relations.len() > max_observations
+            || self.timeline.len() > max_observations
+            || self.warnings.len() > max_observations
+        {
+            return Err("perception output contains too many relations, events, or warnings".into());
+        }
 
         let mut ids = std::collections::HashSet::with_capacity(self.observations.len());
         for observation in &self.observations {
-            if observation.id.trim().is_empty() || !ids.insert(observation.id.as_str()) {
-                return Err("observation IDs must be unique and non-empty".into());
+            if observation.id.trim().is_empty()
+                || observation.id.len() > max_text_bytes
+                || !ids.insert(observation.id.as_str())
+            {
+                return Err("observation IDs must be unique, non-empty, and within the text limit".into());
             }
-            if observation.content.trim().is_empty() {
-                return Err(format!("observation '{}' has empty content", observation.id));
+            if observation.content.trim().is_empty() || observation.content.len() > max_text_bytes {
+                return Err(format!(
+                    "observation '{}' has empty content or exceeds the text limit",
+                    observation.id
+                ));
             }
             if !valid_confidence(observation.confidence) {
                 return Err(format!("observation '{}' has invalid confidence", observation.id));
@@ -153,12 +172,20 @@ impl PerceptionResult {
         }
 
         for event in &self.timeline {
-            if event.label.trim().is_empty() || event.start_ms > event.end_ms {
-                return Err("timeline events need a label and a valid time range".into());
+            if event.label.trim().is_empty()
+                || event.label.len() > max_text_bytes
+                || event.start_ms > event.end_ms
+                || event.observation_ids.len() > max_observations
+            {
+                return Err("timeline events need a bounded label and valid time range".into());
             }
             if event.observation_ids.iter().any(|id| !ids.contains(id.as_str())) {
                 return Err("timeline event references an unknown observation".into());
             }
+        }
+
+        if self.warnings.iter().any(|warning| warning.len() > max_text_bytes) {
+            return Err("perception warning exceeds the configured text limit".into());
         }
 
         Ok(())

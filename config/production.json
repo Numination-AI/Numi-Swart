@@ -1,6 +1,12 @@
 {
-  "app": { "name": "Numi-Swart", "log_level": "warn" },
-  "api": { "host": "127.0.0.1", "port": 9765 },
+  "app": {
+    "name": "Numi-Swart",
+    "log_level": "warn"
+  },
+  "api": {
+    "host": "127.0.0.1",
+    "port": 9765
+  },
   "model": {
     "architecture": "decoder_only_transformer",
     "provider": "huggingface",
@@ -39,7 +45,9 @@
       "max_text_bytes": 2097152,
       "max_video_frames": 192,
       "max_duration_ms": 300000,
-      "max_observations": 1024
+      "max_observations": 1024,
+      "max_session_results": 24,
+      "max_context_chars": 12288
     }
   }
 }

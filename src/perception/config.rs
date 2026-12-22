@@ -59,6 +59,10 @@ pub struct PerceptionLimits {
     pub max_video_frames: usize,
     pub max_duration_ms: u64,
     pub max_observations: usize,
+    /// Number of recent perception results retained in one live session.
+    pub max_session_results: usize,
+    /// Maximum number of Unicode characters included in a Brain context card.
+    pub max_context_chars: usize,
 }
 
 impl Default for PerceptionLimits {
@@ -69,6 +73,8 @@ impl Default for PerceptionLimits {
             max_video_frames: 96,
             max_duration_ms: 120_000,
             max_observations: 512,
+            max_session_results: 24,
+            max_context_chars: 12 * 1024,
         }
     }
 }
@@ -80,6 +86,8 @@ impl PerceptionLimits {
             || self.max_video_frames == 0
             || self.max_duration_ms == 0
             || self.max_observations == 0
+            || self.max_session_results == 0
+            || self.max_context_chars == 0
         {
             return Err("all perception limits must be greater than zero");
         }

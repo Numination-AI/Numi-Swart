@@ -6,6 +6,9 @@
 mod input;
 mod observation;
 mod pipeline;
+mod session;
+
+pub mod brain_adapter;
 
 pub mod config;
 
@@ -21,3 +24,4 @@ pub use observation::{
 pub use pipeline::{
     PerceptionBackend, PerceptionError, PerceptionPipeline,
 };
+pub use session::{PerceptionSession, PerceptionSessionEntry, PerceptionSessionError};

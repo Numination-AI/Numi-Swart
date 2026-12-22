@@ -333,6 +333,36 @@ impl BrainRuntime {
         T: ToolExecutor,
         V: CompletionVerifier,
     {
+        self.run_with_evidence(
+            model,
+            tools,
+            verifier,
+            contract,
+            memory,
+            query_embedding,
+            &[],
+            budget,
+        )
+    }
+
+    /// Runs the Brain with caller-supplied, source-labelled evidence such as
+    /// observations from a live perception session.
+    pub fn run_with_evidence<G, T, V>(
+        &self,
+        model: &G,
+        tools: &mut T,
+        verifier: &V,
+        contract: TaskContract,
+        memory: Option<&dyn EpisodicMemory>,
+        query_embedding: Option<&[f32]>,
+        additional_evidence: &[Evidence],
+        budget: ReasoningBudget,
+    ) -> Result<BrainRunReport, BrainError>
+    where
+        G: BrainGenerator,
+        T: ToolExecutor,
+        V: CompletionVerifier,
+    {
         contract.validate().map_err(BrainError::InvalidContract)?;
         budget.validate()?;
 
@@ -344,6 +374,20 @@ impl BrainRuntime {
                 source: "user-provided context".into(),
                 kind: EvidenceKind::UserInput,
             });
+        }
+
+        let remaining = budget.max_evidence_items.saturating_sub(beliefs.evidence.len());
+        for item in additional_evidence.iter().take(remaining) {
+            if item.id.trim().is_empty()
+                || item.content.trim().is_empty()
+                || item.source.trim().is_empty()
+            {
+                continue;
+            }
+            beliefs.add_evidence(item.clone());
+            if beliefs.evidence.len() >= budget.max_evidence_items {
+                break;
+            }
         }
 
         let mut events = Vec::new();
@@ -968,6 +1012,47 @@ mod tests {
                 if name == "write_file" && reason.contains("authorization denied")
         )));
         assert_eq!(report.status, BrainRunStatus::Completed);
+    }
+
+
+    #[test]
+    fn accepts_perception_evidence_without_relabelling_it_as_user_input() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain what happened in the clip",
+                "subgoals":[],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"Use the recorded video observation",
+                "action":{
+                    "type":"final",
+                    "answer":"The recorded clip shows a car turning left.",
+                    "evidence_ids":["perception-camera-0-observation-car"]
+                }
+            }).to_string()]),
+        };
+        let perception = Evidence {
+            id: "perception-camera-0-observation-car".into(),
+            content: "Action: Car turns left".into(),
+            source: "perception/video".into(),
+            kind: EvidenceKind::PerceptionObservation,
+        };
+        let report = BrainRuntime.run_with_evidence(
+            &model,
+            &mut NoTools,
+            &PassingVerifier,
+            contract(),
+            None,
+            None,
+            &[perception],
+            ReasoningBudget::default(),
+        ).expect("brain run with perception evidence");
+
+        assert_eq!(report.status, BrainRunStatus::Completed);
+        assert!(report.beliefs.evidence.iter().any(|item| {
+            item.id == "perception-camera-0-observation-car"
+                && item.kind == EvidenceKind::PerceptionObservation
+        }));
     }
 
     #[test]

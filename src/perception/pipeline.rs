@@ -66,7 +66,10 @@ impl<B: PerceptionBackend> PerceptionPipeline<B> {
             ));
         }
         result
-            .validate(self.config.limits.max_observations)
+            .validate(
+                self.config.limits.max_observations,
+                self.config.limits.max_text_bytes,
+            )
             .map_err(PerceptionError::InvalidOutput)?;
 
         Ok(result)
@@ -88,7 +91,7 @@ fn validate_input(input: &Input, config: &PerceptionConfig) -> Result<(), Percep
             }
         }
         Input::Image(image) => {
-            validate_image(image, limits.max_payload_bytes)?;
+            validate_image(image, limits.max_payload_bytes, limits.max_text_bytes)?;
         }
         Input::Audio(audio) => {
             validate_audio(audio, limits.max_payload_bytes, limits.max_duration_ms)?;
@@ -149,19 +152,28 @@ fn validate_video(video: &VideoInput, config: &PerceptionConfig) -> Result<(), P
     }
 
     if let Some(audio) = &video.audio {
+        if audio.duration_ms > video.duration_ms {
+            return Err(PerceptionError::InvalidInput(
+                "video audio duration cannot exceed the video duration".into(),
+            ));
+        }
         validate_audio(audio, limits.max_payload_bytes, limits.max_duration_ms)?;
         total_bytes = total_bytes.saturating_add(audio.media.byte_len());
     }
     ensure_payload_limit(total_bytes, limits.max_payload_bytes)
 }
 
-fn validate_image(image: &ImageInput, max_bytes: usize) -> Result<(), PerceptionError> {
-    validate_image_payload(&image.media, max_bytes, "image")?;
+fn validate_image(
+    image: &ImageInput,
+    max_payload_bytes: usize,
+    max_text_bytes: usize,
+) -> Result<(), PerceptionError> {
+    validate_image_payload(&image.media, max_payload_bytes, "image")?;
     if let Some(alt_text) = &image.alt_text {
-        if alt_text.len() > max_bytes {
+        if alt_text.len() > max_text_bytes {
             return Err(PerceptionError::PayloadTooLarge {
                 actual: alt_text.len(),
-                limit: max_bytes,
+                limit: max_text_bytes,
             });
         }
     }
@@ -391,6 +403,60 @@ mod tests {
             pipeline.process(&input),
             Err(PerceptionError::InvalidInput(message))
                 if message.contains("timestamps")
+        ));
+    }
+
+
+    #[test]
+    fn image_alt_text_uses_the_text_budget_not_the_media_budget() {
+        let config = PerceptionConfig {
+            enabled: true,
+            images_enabled: true,
+            limits: crate::perception::PerceptionLimits {
+                max_payload_bytes: 1024,
+                max_text_bytes: 4,
+                ..crate::perception::PerceptionLimits::default()
+            },
+            ..PerceptionConfig::default()
+        };
+        let pipeline = PerceptionPipeline::new(TestBackend, config);
+        let input = Input::Image(ImageInput {
+            media: MediaPayload::new("image/png", vec![1, 2, 3]),
+            captured_at_ms: None,
+            alt_text: Some("too long".into()),
+        });
+
+        assert_eq!(
+            pipeline.process(&input).unwrap_err(),
+            PerceptionError::PayloadTooLarge {
+                actual: 8,
+                limit: 4
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_audio_track_longer_than_its_video() {
+        let pipeline = PerceptionPipeline::new(TestBackend, enabled_config());
+        let input = Input::Video(VideoInput {
+            frames: vec![VideoFrame {
+                timestamp_ms: 10,
+                image: MediaPayload::new("image/jpeg", vec![1]),
+            }],
+            audio: Some(AudioInput {
+                media: MediaPayload::new("audio/wav", vec![2]),
+                sample_rate_hz: 16_000,
+                channels: 1,
+                duration_ms: 40,
+                captured_at_ms: Some(0),
+            }),
+            duration_ms: 30,
+        });
+
+        assert!(matches!(
+            pipeline.process(&input),
+            Err(PerceptionError::InvalidInput(message))
+                if message.contains("audio duration")
         ));
     }
 
