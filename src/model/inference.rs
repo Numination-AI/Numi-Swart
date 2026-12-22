@@ -8,7 +8,7 @@ pub enum InferenceError {
     Backend(String),
 }
 
-/// Contract for the future Candle-backed local decoder.
+/// Contract implemented by local decoder backends such as CandleLlamaEngine.
 ///
 /// `generate` receives prompt token IDs and must return only the generated
 /// continuation IDs, excluding the prompt prefix. The Brain runtime combines
