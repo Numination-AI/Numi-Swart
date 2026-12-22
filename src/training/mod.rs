@@ -14,4 +14,4 @@ pub use store_ethics::{
     StoreExamReport, store_ethics_exam,
 };
 #[cfg(feature = "candle-engine")]
-pub use neural::{NeuralTrainingConfig, NeuralTrainingSummary, train_from_jsonl};
+pub use neural::{NeuralTrainingConfig, NeuralTrainingSummary, train_from_jsonl, train_from_jsonl_paths};

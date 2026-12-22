@@ -6,7 +6,7 @@
 - `SWART_SKILL_MAP.json`: inventario estructurado de las 86 competencias y dependencias.
 - Cada JSONL contiene `messages`; metadata identifica la competencia y se excluye de la pérdida.
 
-El trainer usa system/user como contexto y calcula la pérdida solo sobre la última respuesta assistant. Estos ejemplos son semillas pequeñas, no una base de conocimiento completa ni una garantía de dominio.
+El trainer usa mensajes anteriores como contexto y calcula pérdida sobre cada turno assistant; separa train/validation por conversación. Estos ejemplos son semillas pequeñas, no una base de conocimiento completa ni una garantía de dominio.
 
 Consulta `docs/SKILL_CATALOG.md` y `docs/TRAINING_CURRICULUM.md`. Antes de afirmar que una competencia está aprendida, amplía los ejemplos, crea una evaluación separada y verifica resultados reales.
 

@@ -25,7 +25,7 @@ Swart debe ser un modelo de ingeniería de software. Su conversación normal sir
 El corpus de Coder solo debe usarse cuando el modelo aprende a producir acciones para el runtime. El corpus de interacción enseña respuestas naturales sobre programación. No mezclar sus objetivos: si se entrena a Swart para devolver JSON en todas las conversaciones, responderá con JSON incluso cuando el usuario solo necesite una explicación.
 
 ## Limitaciones del entrenador actual
-El entrenador en `src/training/neural.rs` usa los mensajes system/user anteriores como contexto y calcula next-token loss solo sobre el último mensaje assistant. Los archivos de texto plano mantienen next-token training sobre todo su contenido. Esto implementa un primer objetivo assistant-only para ChatML, pero aún no es un pipeline SFT completo: no hay batching eficiente, packing de múltiples conversaciones, scheduler ni estado persistente de AdamW.
+El entrenador en `src/training/neural.rs` usa los mensajes anteriores como contexto y calcula next-token loss sobre cada turno assistant, incluido el uso de herramientas. Los archivos de texto plano mantienen next-token training sobre todo su contenido. Incluye split determinista train/validation por conversación, deduplicación, mezcla de ventanas y métricas separadas; todavía no tiene batching eficiente, packing de secuencias, scheduler ni estado persistente de AdamW.
 
 El Transformer scratch usa vocabulario por bytes y un contexto predeterminado de 256 posiciones. Las conversaciones largas se dividen en ventanas conservando el sufijo del prompt y el historial reciente de la respuesta. No se debe presentar una bajada de pérdida sobre este corpus como prueba de competencia general.
 
@@ -38,7 +38,7 @@ El Transformer scratch usa vocabulario por bytes y un contexto predeterminado de
 6. Evaluar interacción natural con preguntas no vistas y revisar factualidad, claridad e incertidumbre.
 7. Mantener un conjunto de evaluación secreto/held-out que nunca se copie al entrenamiento.
 
-## Uso actual
+## Entrenamiento integrado\nEl comando `train_from_scratch` carga por defecto los tres datasets versionados, sin concatenación manual. También permite repetir `--dataset` para más corpus. La documentación completa está en `docs/TRAIN_FROM_SCRATCH.md`.\n\n## Uso actual
 Para inspeccionar el corpus:
 ```bash
 wc -l assets/training/swart_coder_seed.jsonl

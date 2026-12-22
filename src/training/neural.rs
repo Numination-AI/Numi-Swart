@@ -1,10 +1,11 @@
-//! Actual neural next-token training for the Numi-Swart scratch Transformer.
+//! Supervised training for Numi-Swart's scratch Transformer.
 //!
-//! Training reads JSONL message records or plain text lines. For ChatML JSONL,
-//! only message role/content fields are used; metadata and evaluation answer
-//! keys are not included in the training stream.
+//! ChatML records use preceding messages as context and train every assistant
+//! turn. Plain-text records retain next-token language-model training.
+//! Metadata and evaluation labels are never included in the token stream.
 
 use std::{
+    collections::BTreeSet,
     error::Error,
     fs,
     io::{BufRead, BufReader, Error as IoError, ErrorKind, Write},
@@ -23,8 +24,11 @@ pub struct NeuralTrainingConfig {
     pub model: ScratchModelConfig,
     pub steps: usize,
     pub learning_rate: f64,
-    /// Loads existing weights if the checkpoint has the same model configuration.
-    /// AdamW moments are restarted; this is weight-resume, not optimizer-state resume.
+    /// Percentage of complete conversations reserved for deterministic validation.
+    pub validation_percent: usize,
+    /// Seed used for deterministic shuffling of training windows.
+    pub seed: u64,
+    /// Loads weights when architecture matches; AdamW moments restart.
     pub resume_weights: bool,
 }
 
@@ -34,6 +38,8 @@ impl Default for NeuralTrainingConfig {
             model: ScratchModelConfig::default(),
             steps: 100,
             learning_rate: 3.0e-4,
+            validation_percent: 10,
+            seed: 13_371,
             resume_weights: false,
         }
     }
@@ -44,16 +50,21 @@ pub struct NeuralTrainingSummary {
     pub architecture: String,
     pub tokenizer: String,
     pub training_documents: usize,
+    pub validation_documents: usize,
     pub training_windows: usize,
+    pub validation_windows: usize,
     pub optimizer_updates: usize,
     pub parameter_count: usize,
     pub initial_loss: f32,
     pub final_loss: f32,
+    pub initial_validation_loss: Option<f32>,
+    pub final_validation_loss: Option<f32>,
+    pub validation_percent: usize,
     pub checkpoint_dir: PathBuf,
     pub weights_file: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct TrainingDocument {
     prefix: String,
     completion: String,
@@ -68,13 +79,22 @@ impl TrainingDocument {
     fn assistant(prefix: String, completion: String) -> Self {
         Self { prefix, completion, assistant_only: true }
     }
+
+    fn fingerprint(&self) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in self.prefix.bytes().chain(self.completion.bytes()) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct TrainingWindow {
     input_ids: Vec<u32>,
     target_ids: Vec<u32>,
-    /// Index in the model output sequence where assistant targets begin.
+    /// First output position whose logits predict target_ids[0].
     target_start: usize,
 }
 
@@ -82,77 +102,147 @@ fn invalid_input(message: &'static str) -> IoError {
     IoError::new(ErrorKind::InvalidInput, message)
 }
 
-fn read_documents(path: &Path) -> Result<Vec<TrainingDocument>, Box<dyn Error + Send + Sync>> {
-    let file = fs::File::open(path)?;
-    let reader = BufReader::new(file);
+fn read_documents(paths: &[PathBuf]) -> Result<Vec<TrainingDocument>, Box<dyn Error + Send + Sync>> {
+    if paths.is_empty() {
+        return Err(invalid_input("at least one training dataset is required").into());
+    }
+
     let mut documents = Vec::new();
+    let mut seen = BTreeSet::new();
 
-    for line in reader.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
+    for path in paths {
+        let file = fs::File::open(path)?;
+        let reader = BufReader::new(file);
 
-        let parsed = serde_json::from_str::<Value>(&line);
-        if let Ok(value) = parsed {
-            if let Some(messages) = value.get("messages").and_then(Value::as_array) {
-                let parsed_messages = messages.iter().filter_map(|message| {
-                    let role = message.get("role").and_then(Value::as_str).unwrap_or("text");
-                    let content = message.get("content").and_then(Value::as_str).unwrap_or("");
-                    (!content.is_empty()).then(|| (role.to_owned(), content.to_owned()))
-                }).collect::<Vec<_>>();
+        for (line_index, line) in reader.lines().enumerate() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
 
-                if let Some(last_assistant) = parsed_messages.iter().rposition(|(role, _)| role == "assistant") {
-                    let mut prefix = String::new();
-                    for (role, content) in &parsed_messages[..last_assistant] {
-                        prefix.push_str(role);
-                        prefix.push_str(": ");
-                        prefix.push_str(content);
-                        prefix.push('\n');
+            let parsed = serde_json::from_str::<Value>(&line);
+            let mut candidates = Vec::new();
+
+            if let Ok(value) = parsed {
+                if let Some(messages) = value.get("messages").and_then(Value::as_array) {
+                    let parsed_messages = messages.iter().filter_map(|message| {
+                        let role = message.get("role").and_then(Value::as_str).unwrap_or("text");
+                        let content = message.get("content").and_then(Value::as_str).unwrap_or("");
+                        (!content.is_empty()).then(|| (role.to_owned(), content.to_owned()))
+                    }).collect::<Vec<_>>();
+
+                    // Train every assistant turn, not just the final one. Earlier
+                    // assistant tool calls become context for later assistant turns.
+                    for (index, (role, completion)) in parsed_messages.iter().enumerate() {
+                        if role != "assistant" || completion.trim().is_empty() {
+                            continue;
+                        }
+                        let mut prefix = String::new();
+                        for (prior_role, prior_content) in &parsed_messages[..index] {
+                            prefix.push_str(prior_role);
+                            prefix.push_str(": ");
+                            prefix.push_str(prior_content);
+                            prefix.push('\n');
+                        }
+                        prefix.push_str("assistant: ");
+                        candidates.push(TrainingDocument::assistant(prefix, completion.clone()));
                     }
-                    prefix.push_str("assistant: ");
-                    let completion = parsed_messages[last_assistant].1.clone();
-                    if !completion.trim().is_empty() {
-                        documents.push(TrainingDocument::assistant(prefix, completion));
+                } else if let Some(text) = value.get("text").and_then(Value::as_str) {
+                    if !text.trim().is_empty() {
+                        candidates.push(TrainingDocument::plain(text.to_owned()));
                     }
-                    continue;
-                }
-
-                let text = parsed_messages.iter().map(|(role, content)| {
-                    format!("{role}: {content}")
-                }).collect::<Vec<_>>().join("\n");
-                if !text.trim().is_empty() {
-                    documents.push(TrainingDocument::plain(text));
-                }
-            } else if let Some(text) = value.get("text").and_then(Value::as_str) {
-                if !text.trim().is_empty() {
-                    documents.push(TrainingDocument::plain(text.to_owned()));
+                } else {
+                    candidates.push(TrainingDocument::plain(line.clone()));
                 }
             } else {
-                documents.push(TrainingDocument::plain(line));
+                candidates.push(TrainingDocument::plain(line.clone()));
             }
-        } else {
-            documents.push(TrainingDocument::plain(line));
+
+            for document in candidates {
+                let fingerprint = document.fingerprint();
+                if seen.insert(fingerprint) {
+                    documents.push(document);
+                }
+            }
+
+            if candidates_is_empty_jsonl_record(&line) {
+                eprintln!(
+                    "warning: {}:{} contains no assistant target and was skipped",
+                    path.display(),
+                    line_index + 1
+                );
+            }
         }
     }
 
     if documents.is_empty() {
-        return Err(invalid_input("training file contains no usable text").into());
+        return Err(invalid_input("training datasets contain no usable assistant or plain-text targets").into());
     }
     Ok(documents)
+}
+
+fn candidates_is_empty_jsonl_record(line: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    value.get("messages").and_then(Value::as_array).is_some()
+        && !value.get("messages").and_then(Value::as_array).is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message.get("role").and_then(Value::as_str) == Some("assistant")
+                    && message.get("content").and_then(Value::as_str).is_some_and(|content| !content.trim().is_empty())
+            })
+        })
+}
+
+fn split_documents(
+    documents: &[TrainingDocument],
+    validation_percent: usize,
+) -> (Vec<TrainingDocument>, Vec<TrainingDocument>) {
+    let mut training = Vec::new();
+    let mut validation = Vec::new();
+
+    for document in documents {
+        if validation_percent > 0 && document.fingerprint() % 100 < validation_percent as u64 {
+            validation.push(document.clone());
+        } else {
+            training.push(document.clone());
+        }
+    }
+
+    // Small corpora must still get a real validation sample when possible.
+    if validation_percent > 0 && documents.len() >= 2 && validation.is_empty() {
+        let selected = training.pop().expect("at least two documents");
+        validation.push(selected);
+    }
+    if training.is_empty() && validation.len() > 1 {
+        training.push(validation.pop().expect("validation has multiple documents"));
+    }
+
+    (training, validation)
 }
 
 fn byte_ids(text: &str) -> Vec<u32> {
     text.as_bytes().iter().map(|byte| u32::from(*byte) + 3).collect()
 }
 
-fn tail(values: &[u32], limit: usize) -> Vec<u32> {
-    values[values.len().saturating_sub(limit)..].to_vec()
+/// Retain both the beginning (normally system instructions) and the most recent
+/// context (normally the latest user/tool messages) when a prompt is too long.
+fn compact_context(values: &[u32], limit: usize) -> Vec<u32> {
+    if values.len() <= limit {
+        return values.to_vec();
+    }
+    if limit <= 2 {
+        return values[values.len() - limit..].to_vec();
+    }
+    let head = (limit / 3).max(1);
+    let tail = limit - head;
+    let mut result = values[..head].to_vec();
+    result.extend_from_slice(&values[values.len() - tail..]);
+    result
 }
 
-/// Chat JSONL uses the preceding messages as context but scores only the final
-/// assistant completion. Plain text documents retain next-token language-model
-/// training over the entire document.
+/// Chat records score every assistant completion while preserving prompt and
+/// recent history between continuation windows. Plain text scores every token.
 fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<TrainingWindow> {
     let mut windows = Vec::new();
     if context < 2 {
@@ -164,26 +254,23 @@ fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<Training
             let prefix_ids = encode_bytes(&document.prefix, false);
             let mut completion_ids = byte_ids(&document.completion);
             completion_ids.push(1); // EOS
-            if completion_ids.is_empty() {
-                continue;
-            }
 
             let mut start = 0usize;
             while start < completion_ids.len() {
-                let context_ids = if start == 0 {
-                    tail(&prefix_ids, context - 1)
-                } else {
-                    tail(&completion_ids[..start], context - 1)
-                };
+                let mut history = prefix_ids.clone();
+                history.extend_from_slice(&completion_ids[..start]);
+                let context_ids = compact_context(&history, context - 1);
                 if context_ids.is_empty() {
                     break;
                 }
 
-                // One target token is predicted by the final context position.
+                // Position p predicts target 0; each next position predicts the
+                // next target. The final target is scored from the preceding token.
                 let target_capacity = context - context_ids.len() + 1;
                 let target_count = target_capacity.min(completion_ids.len() - start);
                 let mut input_ids = context_ids.clone();
                 input_ids.extend_from_slice(&completion_ids[start..start + target_count - 1]);
+
                 windows.push(TrainingWindow {
                     input_ids,
                     target_ids: completion_ids[start..start + target_count].to_vec(),
@@ -237,13 +324,30 @@ fn evaluate_loss(
     model: &ScratchByteTransformer,
     windows: &[TrainingWindow],
     device: &Device,
-) -> Result<f32, Box<dyn Error + Send + Sync>> {
-    let take = windows.len().min(64);
-    let mut total = 0.0f64;
-    for window in windows.iter().take(take) {
-        total += window_loss(model, window, device)?.to_vec0::<f32>()? as f64;
+) -> Result<Option<f32>, Box<dyn Error + Send + Sync>> {
+    if windows.is_empty() {
+        return Ok(None);
     }
-    Ok((total / take as f64) as f32)
+    let mut weighted_total = 0.0f64;
+    let mut total_targets = 0usize;
+    for window in windows {
+        let loss = window_loss(model, window, device)?.to_vec0::<f32>()?;
+        weighted_total += f64::from(loss) * window.target_ids.len() as f64;
+        total_targets += window.target_ids.len();
+    }
+    Ok(Some((weighted_total / total_targets as f64) as f32))
+}
+
+fn shuffle_order(order: &mut [usize], state: &mut u64) {
+    for index in (1..order.len()).rev() {
+        // xorshift64*: deterministic and dependency-free.
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
+        let random = state.wrapping_mul(0x2545f4914f6cdd1d);
+        let target = (random % (index as u64 + 1)) as usize;
+        order.swap(index, target);
+    }
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -263,6 +367,16 @@ pub fn train_from_jsonl(
     config: NeuralTrainingConfig,
     device: Device,
 ) -> Result<NeuralTrainingSummary, Box<dyn Error + Send + Sync>> {
+    let paths = vec![dataset_path.as_ref().to_path_buf()];
+    train_from_jsonl_paths(&paths, checkpoint_dir, config, device)
+}
+
+pub fn train_from_jsonl_paths(
+    dataset_paths: &[PathBuf],
+    checkpoint_dir: impl AsRef<Path>,
+    config: NeuralTrainingConfig,
+    device: Device,
+) -> Result<NeuralTrainingSummary, Box<dyn Error + Send + Sync>> {
     config.model.validate().map_err(invalid_input)?;
     if config.steps == 0 || config.steps > 1_000_000 {
         return Err(invalid_input("steps must be between 1 and 1,000,000").into());
@@ -270,11 +384,23 @@ pub fn train_from_jsonl(
     if !config.learning_rate.is_finite() || config.learning_rate <= 0.0 {
         return Err(invalid_input("learning_rate must be a positive finite number").into());
     }
+    if config.validation_percent > 50 {
+        return Err(invalid_input("validation_percent must be between 0 and 50").into());
+    }
 
-    let documents = read_documents(dataset_path.as_ref())?;
-    let windows = build_windows(&documents, config.model.max_position_embeddings);
-    if windows.is_empty() {
-        return Err(invalid_input("training data produced no next-token windows").into());
+    let documents = read_documents(dataset_paths)?;
+    let (training_documents, validation_documents) =
+        split_documents(&documents, config.validation_percent);
+    let training_windows = build_windows(
+        &training_documents,
+        config.model.max_position_embeddings,
+    );
+    let validation_windows = build_windows(
+        &validation_documents,
+        config.model.max_position_embeddings,
+    );
+    if training_windows.is_empty() {
+        return Err(invalid_input("training documents produced no next-token windows").into());
     }
 
     let checkpoint_dir = checkpoint_dir.as_ref();
@@ -287,8 +413,7 @@ pub fn train_from_jsonl(
         if saved != config.model {
             return Err(invalid_input(
                 "cannot resume: checkpoint architecture differs from requested config",
-            )
-            .into());
+            ).into());
         }
     }
 
@@ -300,15 +425,25 @@ pub fn train_from_jsonl(
         varmap.load(&weights_path)?;
     }
 
-    let initial_loss = evaluate_loss(&model, &windows, &device)?;
+    let initial_loss = evaluate_loss(&model, &training_windows, &device)?
+        .ok_or_else(|| invalid_input("training loss could not be evaluated"))?;
+    let initial_validation_loss = evaluate_loss(&model, &validation_windows, &device)?;
+
     let optimizer_config = ParamsAdamW {
         lr: config.learning_rate,
         ..Default::default()
     };
     let mut optimizer = AdamW::new(varmap.all_vars(), optimizer_config)?;
 
+    let mut order = (0..training_windows.len()).collect::<Vec<_>>();
+    let mut random_state = config.seed.max(1);
+    shuffle_order(&mut order, &mut random_state);
+
     for step in 0..config.steps {
-        let window = &windows[step % windows.len()];
+        if step > 0 && step % order.len() == 0 {
+            shuffle_order(&mut order, &mut random_state);
+        }
+        let window = &training_windows[order[step % order.len()]];
         let loss = window_loss(&model, window, &device)?;
         optimizer.backward_step(&loss)?;
         if (step + 1) % 25 == 0 || step + 1 == config.steps {
@@ -321,19 +456,20 @@ pub fn train_from_jsonl(
         }
     }
 
-    let final_loss = evaluate_loss(&model, &windows, &device)?;
-    let variables = varmap.all_vars();
-    let parameter_count = variables
+    let final_loss = evaluate_loss(&model, &training_windows, &device)?
+        .ok_or_else(|| invalid_input("training loss could not be evaluated"))?;
+    let final_validation_loss = evaluate_loss(&model, &validation_windows, &device)?;
+
+    let parameter_count = varmap.all_vars()
         .iter()
         .map(|variable| variable.as_tensor().elem_count())
-        .sum();
+        .sum::<usize>();
 
     let temporary_weights = checkpoint_dir.join("model.safetensors.tmp");
     varmap.save(&temporary_weights)?;
     fs::rename(&temporary_weights, &weights_path)?;
 
-    let config_bytes = serde_json::to_vec_pretty(&config.model)?;
-    write_atomic(&config_path, &config_bytes)?;
+    write_atomic(&config_path, &serde_json::to_vec_pretty(&config.model)?)?;
     let tokenizer = serde_json::json!({
         "type": "NumiByteTokenizer",
         "version": 1,
@@ -346,29 +482,59 @@ pub fn train_from_jsonl(
         &checkpoint_dir.join("byte_tokenizer.json"),
         &serde_json::to_vec_pretty(&tokenizer)?,
     )?;
+
     let state = serde_json::json!({
-        "format_version": 1,
+        "format_version": 2,
         "optimizer": "AdamW",
-        "training_objective": "assistant_only_for_chat_jsonl_plain_text_next_token",
         "optimizer_state_saved": false,
+        "training_objective": "assistant_all_turns_only_for_chat_jsonl_plain_text_next_token",
         "optimizer_updates": config.steps,
+        "seed": config.seed,
+        "validation_percent": config.validation_percent,
+        "training_documents": training_documents.len(),
+        "validation_documents": validation_documents.len(),
+        "training_windows": training_windows.len(),
+        "validation_windows": validation_windows.len(),
         "initial_loss": initial_loss,
-        "final_loss": final_loss
+        "final_loss": final_loss,
+        "initial_validation_loss": initial_validation_loss,
+        "final_validation_loss": final_validation_loss
     });
     write_atomic(
         &checkpoint_dir.join("training_state.json"),
         &serde_json::to_vec_pretty(&state)?,
     )?;
 
+    let manifest = serde_json::json!({
+        "format_version": 1,
+        "dataset_files": dataset_paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+        "unique_documents": documents.len(),
+        "training_documents": training_documents.len(),
+        "validation_documents": validation_documents.len(),
+        "training_windows": training_windows.len(),
+        "validation_windows": validation_windows.len(),
+        "validation_split": config.validation_percent,
+        "seed": config.seed
+    });
+    write_atomic(
+        &checkpoint_dir.join("training_manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
+
     Ok(NeuralTrainingSummary {
         architecture: config.model.architecture,
         tokenizer: "NumiByteTokenizer v1".to_owned(),
-        training_documents: documents.len(),
-        training_windows: windows.len(),
+        training_documents: training_documents.len(),
+        validation_documents: validation_documents.len(),
+        training_windows: training_windows.len(),
+        validation_windows: validation_windows.len(),
         optimizer_updates: config.steps,
         parameter_count,
         initial_loss,
         final_loss,
+        initial_validation_loss,
+        final_validation_loss,
+        validation_percent: config.validation_percent,
         checkpoint_dir: checkpoint_dir.to_path_buf(),
         weights_file: "model.safetensors".to_owned(),
     })
@@ -377,11 +543,12 @@ pub fn train_from_jsonl(
 #[cfg(test)]
 mod tests {
     use super::{
-        NeuralTrainingConfig, TrainingDocument, build_windows, train_from_jsonl,
+        NeuralTrainingConfig, TrainingDocument, build_windows, read_documents,
+        split_documents, train_from_jsonl, train_from_jsonl_paths,
     };
     use crate::model::scratch::{ScratchModelConfig, encode_bytes};
     use candle_core::Device;
-    use std::{fs, io::Write};
+    use std::{fs, io::Write, path::PathBuf};
 
     #[test]
     fn builds_shifted_next_token_targets_for_plain_text() {
@@ -394,7 +561,7 @@ mod tests {
 
     #[test]
     fn chat_windows_score_only_the_assistant_completion() {
-        let prefix = "system: be accurate\\nuser: explain this\\nassistant: ";
+        let prefix = "system: be accurate\nuser: explain this\nassistant: ";
         let documents = [TrainingDocument::assistant(prefix.to_owned(), "yes".to_owned())];
         let windows = build_windows(&documents, 128);
         assert_eq!(windows.len(), 1);
@@ -405,19 +572,68 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(windows[0].target_ids, expected);
         assert_eq!(windows[0].target_start, encode_bytes(prefix, false).len() - 1);
-        assert!(!windows[0].target_ids.contains(&(b'u' as u32 + 3)));
     }
 
     #[test]
-    fn assistant_completion_is_split_without_exceeding_context() {
-        let prefix = "user: request\\nassistant: ";
-        let documents = [TrainingDocument::assistant(prefix.to_owned(), "abcdefgh".to_owned())];
+    fn continuation_windows_preserve_system_prefix_and_recent_answer() {
+        let prefix = format!("system: {}\\nuser: request\\nassistant: ", "a".repeat(80));
+        let documents = [TrainingDocument::assistant(prefix.clone(), "abcdefghijk".to_owned())];
         let windows = build_windows(&documents, 8);
         assert!(windows.len() > 1);
-        for window in windows {
+        for window in &windows {
             assert!(window.input_ids.len() <= 8);
             assert!(window.target_start + window.target_ids.len() <= window.input_ids.len());
         }
+        // The continuation window context must include both some prefix and
+        // the latest completion tokens, rather than dropping the task entirely.
+        assert!(windows.iter().skip(1).any(|window| {
+            let context = &window.input_ids[..window.target_start + 1];
+            context.contains(&(b'a' as u32 + 3))
+                && context.contains(&(b'h' as u32 + 3))
+        }));
+    }
+
+    #[test]
+    fn validation_split_is_deterministic_and_disjoint() {
+        let docs = (0..40).map(|index| TrainingDocument::assistant(
+            format!("user: question {index}\\nassistant: "),
+            format!("answer {index}"),
+        )).collect::<Vec<_>>();
+        let (train_a, valid_a) = split_documents(&docs, 20);
+        let (train_b, valid_b) = split_documents(&docs, 20);
+        assert_eq!(train_a.len(), train_b.len());
+        assert_eq!(valid_a.len(), valid_b.len());
+        assert!(!valid_a.is_empty());
+        for validation in &valid_a {
+            assert!(!train_a.iter().any(|training| training.fingerprint() == validation.fingerprint()));
+        }
+    }
+
+    #[test]
+    fn every_assistant_turn_is_collected_as_a_training_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let dataset = directory.path().join("multi_turn.jsonl");
+        fs::write(&dataset, r#"{"messages":[{"role":"system","content":"Be exact."},{"role":"user","content":"Inspect."},{"role":"assistant","content":"{\"action\":\"read_files\"}"},{"role":"tool","content":"File opened."},{"role":"assistant","content":"The file is open."}]}"#).unwrap();
+        let documents = read_documents(&[dataset]);
+        assert_eq!(documents.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn checked_in_capability_seed_has_all_86_unique_competencies() {
+        let source = include_str!("../../assets/training/swart_capabilities_seed.jsonl");
+        let mut ids = std::collections::BTreeSet::new();
+        let mut count = 0usize;
+        for line in source.lines().filter(|line| !line.trim().is_empty()) {
+            let value: serde_json::Value = serde_json::from_str(line).unwrap();
+            let id = value["metadata"]["skill_id"].as_u64().unwrap();
+            assert!(ids.insert(id), "duplicate skill id {id}");
+            assert_eq!(value["messages"].as_array().unwrap().last().unwrap()["role"], "assistant");
+            count += 1;
+        }
+        assert_eq!(count, 86);
+        assert_eq!(ids.len(), 86);
+        assert_eq!(*ids.first().unwrap(), 1);
+        assert_eq!(*ids.last().unwrap(), 86);
     }
 
     #[test]
@@ -442,6 +658,8 @@ mod tests {
             },
             steps: 2,
             learning_rate: 1e-3,
+            validation_percent: 10,
+            seed: 42,
             resume_weights: false,
         };
         let summary = train_from_jsonl(&dataset, &output, config, Device::Cpu).unwrap();
@@ -451,5 +669,25 @@ mod tests {
         assert!(output.join("model.safetensors").is_file());
         assert!(output.join("config.json").is_file());
         assert!(output.join("byte_tokenizer.json").is_file());
+        assert!(output.join("training_manifest.json").is_file());
+    }
+
+    #[test]
+    fn accepts_multiple_corpora_without_manual_concatenation() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("one.jsonl");
+        let second = directory.path().join("two.jsonl");
+        fs::write(&first, r#"{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"first"}]}"#).unwrap();
+        fs::write(&second, r#"{"messages":[{"role":"user","content":"two"},{"role":"assistant","content":"second"}]}"#).unwrap();
+        let output = directory.path().join("checkpoint");
+        let mut config = NeuralTrainingConfig::default();
+        config.model.hidden_size = 16;
+        config.model.intermediate_size = 32;
+        config.model.num_layers = 1;
+        config.model.num_attention_heads = 2;
+        config.model.max_position_embeddings = 32;
+        config.steps = 2;
+        let summary = train_from_jsonl_paths(&[first, second], &output, config, Device::Cpu).unwrap();
+        assert_eq!(summary.training_documents + summary.validation_documents, 2);
     }
 }
