@@ -19,7 +19,7 @@ Numi-Swart is an open-source, decoder-only language-model project built from scr
 
 - Decoder-only Transformer with causal self-attention, pre-normalization, GELU MLPs and learned positional embeddings.
 - UTF-8 byte tokenizer (256 token IDs; no external tokenizer/model dependency).
-- Configurable model sizes. The `medium` preset is 12 layers, 768 hidden dimensions, 12 attention heads and a 2,048-token context window (roughly 100M parameters; exact count is printed by the CLI).
+- Configurable model sizes. The `medium` preset is 12 layers, 768 hidden dimensions, 12 attention heads and a 2,048-token context window (approximately 86M parameters; exact count is printed by the CLI).
 - Training from randomly initialized weights using plain text files.
 - Checkpoint save/load, text generation and validation loss evaluation.
 - CPU-friendly tiny configuration for tests and smoke runs.
@@ -36,17 +36,22 @@ pip install -e ".[dev]"
 
 ## Quick start
 
-Create a small text corpus in UTF-8, one or more `.txt` files:
+Create a UTF-8 text corpus with enough content for both training and validation sequences:
 
 ```bash
 mkdir -p data
-printf 'def hello():\\n    return "hello"\\n' > data/sample.txt
+python - <<'PY'
+from pathlib import Path
+Path("data/sample.txt").write_text(
+    ('def add(a, b):\\n    return a + b\\n\\n' * 100), encoding="utf-8"
+)
+PY
 ```
 
 Run a short smoke training job (tiny model, not the medium preset):
 
 ```bash
-numi-swart train --data data --output checkpoints/smoke --size tiny --steps 20
+numi-swart train --data data --output checkpoints/smoke --size tiny --steps 20 --batch-size 4
 ```
 
 Generate:
@@ -72,7 +77,7 @@ Training from scratch can be expensive. Start with a small, legally usable, high
 
 ## Data format
 
-The trainer reads UTF-8 `.txt` files recursively. It splits documents into train/validation segments, encodes UTF-8 bytes and packs fixed-length sequences. The simple split is intended for experiments; production training should use deduplicated, provenance-tracked, contamination-checked datasets and document-level splits.
+The trainer reads UTF-8 `.txt` files recursively. It splits the combined text into train/validation segments, encodes UTF-8 bytes and packs fixed-length sequences. The simple split is intended for experiments; production training should use deduplicated, provenance-tracked, contamination-checked datasets and document-level splits.
 
 ## Reproducibility
 
