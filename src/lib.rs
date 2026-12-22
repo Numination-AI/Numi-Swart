@@ -5,7 +5,6 @@ pub mod config;
 pub mod core;
 pub mod model;
 pub mod perception;
-pub mod providers;
 pub mod tools;
 pub mod training;
 
