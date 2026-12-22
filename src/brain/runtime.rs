@@ -4,6 +4,8 @@
 //! not private chain-of-thought. A model proposes structured next steps; the
 //! controller enforces scope, budgets, tool allow-lists, approvals and checks.
 
+use std::collections::{BTreeSet, HashSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -18,6 +20,7 @@ use crate::{
 
 use super::{
     belief::{BeliefState, Evidence, EvidenceKind, Hypothesis},
+    epistemics::{validate_claims, EpistemicClaim, EpistemicKind},
     intent::TaskContract,
     reasoning::{Candidate, ReasoningConstraints, ReasoningEngine, ReasoningMode, ReasoningRequest},
 };
@@ -33,7 +36,10 @@ or submit a proposed final answer for independent verification.
 Never invent tool names. Never claim a tool ran unless its observation is in state.
 Do not provide hidden chain-of-thought. Return only the requested JSON object,
 with a concise decision_summary explaining the selected next action.
-A final answer is not complete until the external verifier accepts it.
+Every observation or prediction must cite supporting evidence IDs already in state.
+Predictions must include a clear time or event horizon. Keep hypotheses separate
+from observations and predictions. Confidence values are estimates, not calibrated
+probabilities. A final answer is not complete until the external verifier accepts it.
 "#;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -118,6 +124,11 @@ impl<B: GenerationBackend> BrainGenerator for LocalBrainGenerator<B> {
         let output_ids = self.backend.generate(&input_ids, max_new_tokens)
             .map_err(|error| error.to_string())?;
         let generated_tokens = output_ids.len();
+        if generated_tokens > max_new_tokens {
+            return Err(format!(
+                "generation backend returned {generated_tokens} tokens for a {max_new_tokens}-token budget"
+            ));
+        }
         let text = self.tokenizer.decode(&output_ids)
             .map_err(|error| error.to_string())?;
         Ok(GeneratedText { text, generated_tokens })
@@ -254,6 +265,9 @@ pub struct BrainTurn {
     pub hypotheses: Vec<Hypothesis>,
     #[serde(default)]
     pub unknowns: Vec<String>,
+    /// Evidence-grounded observations and horizon-bound predictions.
+    #[serde(default)]
+    pub claims: Vec<EpistemicClaim>,
     pub decision_summary: String,
     pub action: BrainAction,
     /// Optional branches for deliberate choice; the direct action is used when empty.
@@ -279,6 +293,8 @@ pub enum BrainEvent {
     ModelTurn { cycle: usize, summary: String },
     ActionRanked { candidate_id: String, score: f32 },
     ModelOutputRejected { cycle: usize, reason: String },
+    HypothesesRejected { cycle: usize, count: usize },
+    EpistemicClaimRejected { cycle: usize, claim_id: String, reason: String },
     ToolExecuted { name: String, evidence_id: String },
     ToolRejected { name: String, reason: String },
     ApprovalRequired { reason: String },
@@ -293,6 +309,8 @@ pub struct BrainRunReport {
     pub intent_summary: String,
     pub subgoals: Vec<String>,
     pub beliefs: BeliefState,
+    /// Accepted observations and predictions with traceable evidence provenance.
+    pub claims: Vec<EpistemicClaim>,
     pub final_answer: Option<String>,
     pub pending_question: Option<String>,
     pub pending_approval: Option<String>,
@@ -396,10 +414,19 @@ impl BrainRuntime {
             let remaining_evidence = budget.max_evidence_items.saturating_sub(beliefs.evidence.len());
             match memory.recall(&query, query_embedding, remaining_evidence) {
                 Ok(items) => {
-                    let count = items.len();
+                    let mut count = 0;
                     for item in items {
                         if beliefs.evidence.len() >= budget.max_evidence_items { break; }
+                        if item.id.trim().is_empty()
+                            || item.content.trim().is_empty()
+                            || item.source.trim().is_empty()
+                            || item.content.chars().count() > 16_000
+                        {
+                            continue;
+                        }
+                        let before = beliefs.evidence.len();
                         beliefs.add_evidence(item);
+                        count += usize::from(beliefs.evidence.len() > before);
                     }
                     events.push(BrainEvent::MemoryRecalled { count });
                 }
@@ -413,6 +440,7 @@ impl BrainRuntime {
             intent_summary: String::new(),
             subgoals: Vec::new(),
             beliefs,
+            claims: Vec::new(),
             final_answer: None,
             pending_question: None,
             pending_approval: None,
@@ -451,6 +479,16 @@ impl BrainRuntime {
             report.generated_tokens = report.generated_tokens
                 .saturating_add(generated.generated_tokens);
             report.cycles = cycle;
+            if generated.generated_tokens > call_limit {
+                let reason = format!(
+                    "Generation backend exceeded the per-call token budget ({}/{call_limit}).",
+                    generated.generated_tokens
+                );
+                report.verification_failures.push(reason.clone());
+                report.events.push(BrainEvent::ModelOutputRejected { cycle, reason });
+                report.status = BrainRunStatus::Blocked;
+                break;
+            }
 
             let turn = match parse_turn(&generated.text) {
                 Ok(turn) => turn,
@@ -464,10 +502,53 @@ impl BrainRuntime {
                 }
             };
 
+            if let Err(reason) = validate_turn(&turn) {
+                report.verification_failures.push(reason.clone());
+                report.events.push(BrainEvent::ModelOutputRejected { cycle, reason });
+                continue;
+            }
+
             report.intent_summary = truncate(&turn.intent_summary, 500);
-            report.subgoals = turn.subgoals.iter().take(24).cloned().collect();
-            report.beliefs.unknowns = turn.unknowns.iter().take(24).cloned().collect();
+            report.subgoals = turn.subgoals.iter()
+                .filter(|item| !item.trim().is_empty())
+                .take(24)
+                .map(|item| truncate(item, 500))
+                .collect();
+            report.beliefs.unknowns = turn.unknowns.iter()
+                .filter(|item| !item.trim().is_empty())
+                .take(24)
+                .map(|item| truncate(item, 500))
+                .collect();
+
+            let expected_hypotheses = turn.hypotheses.len();
             report.beliefs.replace_hypotheses(turn.hypotheses.clone());
+            if expected_hypotheses > report.beliefs.hypotheses.len() {
+                report.events.push(BrainEvent::HypothesesRejected {
+                    cycle,
+                    count: expected_hypotheses - report.beliefs.hypotheses.len(),
+                });
+            }
+
+            let claim_validation = validate_claims(&turn.claims, &report.beliefs.evidence);
+            for rejected in claim_validation.rejected {
+                report.verification_failures.push(format!(
+                    "Epistemic claim '{}': {}",
+                    rejected.claim_id, rejected.reason
+                ));
+                report.events.push(BrainEvent::EpistemicClaimRejected {
+                    cycle,
+                    claim_id: rejected.claim_id,
+                    reason: rejected.reason,
+                });
+            }
+            for claim in claim_validation.accepted {
+                if let Some(existing) = report.claims.iter_mut().find(|item| item.id == claim.id) {
+                    *existing = claim;
+                } else if report.claims.len() < budget.max_evidence_items {
+                    report.claims.push(claim);
+                }
+            }
+
             report.events.push(BrainEvent::ModelTurn {
                 cycle,
                 summary: truncate(&turn.decision_summary, 500),
@@ -522,7 +603,7 @@ impl BrainRuntime {
                     match tools.execute(&name, arguments) {
                         Ok(value) => {
                             let evidence_id = format!("tool-observation-{}", report.tool_calls);
-                            let content = value.to_string();
+                            let content = truncate(&value.to_string(), 16_000);
                             if report.beliefs.evidence.len() >= budget.max_evidence_items {
                                 report.status = BrainRunStatus::BudgetExhausted;
                                 report.events.push(BrainEvent::ToolRejected {
@@ -682,8 +763,14 @@ impl BrainRuntime {
             "description": tool.description,
             "requires_confirmation": tool.requires_confirmation,
         })).collect::<Vec<_>>();
-        let evidence = report.beliefs.evidence.iter()
-            .take(128)
+        let evidence = select_prompt_evidence(report, 24)
+            .into_iter()
+            .map(|item| json!({
+                "id": item.id,
+                "content": truncate(&item.content, 500),
+                "source": item.source,
+                "kind": item.kind,
+            }))
             .collect::<Vec<_>>();
         let payload = json!({
             "immutable_task_contract": report.contract,
@@ -693,6 +780,7 @@ impl BrainRuntime {
                 "subgoals": report.subgoals,
                 "hypotheses": report.beliefs.hypotheses,
                 "unknowns": report.beliefs.unknowns,
+                "epistemic_claims": report.claims,
                 "evidence": evidence,
                 "verification_failures": report.verification_failures,
             },
@@ -708,6 +796,15 @@ impl BrainRuntime {
                     "evidence_against": ["known evidence id"]
                 }],
                 "unknowns": ["string; include other/unmodelled possibilities"],
+                "claims": [{
+                    "id": "string",
+                    "statement": "string",
+                    "kind": "observation | prediction",
+                    "confidence": "number 0..1; estimate, not calibrated probability",
+                    "evidence_for": ["known evidence ID; at least one required"],
+                    "evidence_against": ["known evidence ID"],
+                    "horizon": "required for prediction"
+                }],
                 "decision_summary": "short string; no private chain-of-thought",
                 "alternatives": [{
                     "id": "string",
@@ -752,6 +849,119 @@ impl BrainRuntime {
             reason,
         });
     }
+}
+
+
+fn validate_turn(turn: &BrainTurn) -> Result<(), String> {
+    if turn.intent_summary.trim().is_empty() || turn.decision_summary.trim().is_empty() {
+        return Err("Model turn requires non-empty intent_summary and decision_summary.".into());
+    }
+    if turn.intent_summary.chars().count() > 2_000
+        || turn.decision_summary.chars().count() > 2_000
+        || turn.subgoals.len() > 24
+        || turn.unknowns.len() > 24
+        || turn.hypotheses.len() > 64
+    {
+        return Err("Model turn exceeds a configured reasoning-output limit.".into());
+    }
+    for (name, value) in turn.subgoals.iter().chain(turn.unknowns.iter()).map(|value| ("subgoal/unknown", value)) {
+        if value.chars().count() > 500 {
+            return Err(format!("{name} exceeds the 500-character limit."));
+        }
+    }
+    validate_action(&turn.action)?;
+    for alternative in &turn.alternatives {
+        if alternative.id.trim().is_empty() || alternative.id.chars().count() > 128
+            || alternative.steps.len() > 24
+            || alternative.steps.iter().any(|step| step.trim().is_empty() || step.chars().count() > 500)
+        {
+            return Err("Action alternative has an invalid ID or plan steps.".into());
+        }
+        validate_action(&alternative.action)?;
+    }
+    Ok(())
+}
+
+fn validate_action(action: &BrainAction) -> Result<(), String> {
+    match action {
+        BrainAction::CallTool { name, arguments, purpose } => {
+            if name.trim().is_empty() || purpose.trim().is_empty() || !arguments.is_object() {
+                return Err("Tool actions require a name, purpose, and JSON object arguments.".into());
+            }
+        }
+        BrainAction::AskUser { question } if question.trim().is_empty() => {
+            return Err("Ask-user actions require a non-empty question.".into());
+        }
+        BrainAction::RequestScopeApproval { reason, proposed_change }
+            if reason.trim().is_empty() || proposed_change.trim().is_empty() =>
+        {
+            return Err("Scope-approval actions require a reason and proposed change.".into());
+        }
+        BrainAction::Final { answer, .. } if answer.trim().is_empty() => {
+            return Err("Final actions require a non-empty answer.".into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn select_prompt_evidence<'a>(
+    report: &'a BrainRunReport,
+    limit: usize,
+) -> Vec<&'a Evidence> {
+    let items = &report.beliefs.evidence;
+    if items.len() <= limit {
+        return items.iter().collect();
+    }
+
+    let mut selected = items.iter().enumerate()
+        .take(limit.min(4))
+        .map(|(index, item)| (index, item))
+        .collect::<Vec<_>>();
+    let mut selected_ids = selected.iter()
+        .map(|(_, item)| item.id.as_str())
+        .collect::<HashSet<_>>();
+
+    let query = format!(
+        "{} {}",
+        report.contract.objective,
+        report.contract.constraints.join(" ")
+    );
+    let query_terms = query.split(|character: char| !character.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|term| term.len() > 1)
+        .collect::<HashSet<_>>();
+
+    let mut ranked = items.iter().enumerate()
+        .filter(|(_, item)| !selected_ids.contains(item.id.as_str()))
+        .map(|(index, item)| {
+            let content_terms = item.content
+                .split(|character: char| !character.is_alphanumeric())
+                .map(str::to_lowercase)
+                .collect::<HashSet<_>>();
+            let overlap = query_terms.iter()
+                .filter(|term| content_terms.contains(*term))
+                .count();
+            let relevance = if query_terms.is_empty() {
+                0.0
+            } else {
+                overlap as f32 / query_terms.len() as f32
+            };
+            let recency = index as f32 / items.len() as f32;
+            (index, item, relevance + recency * 0.05)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| {
+        right.2.total_cmp(&left.2).then_with(|| right.0.cmp(&left.0))
+    });
+
+    for (index, item, _) in ranked.into_iter().take(limit.saturating_sub(selected.len())) {
+        if selected_ids.insert(item.id.as_str()) {
+            selected.push((index, item));
+        }
+    }
+    selected.sort_by_key(|(index, _)| *index);
+    selected.into_iter().map(|(_, item)| item).collect()
 }
 
 fn parse_turn(source: &str) -> Result<BrainTurn, String> {
