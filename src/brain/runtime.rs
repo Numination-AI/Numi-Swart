@@ -19,6 +19,7 @@ use crate::{
 use super::{
     belief::{BeliefState, Evidence, EvidenceKind, Hypothesis},
     intent::TaskContract,
+    reasoning::{Candidate, ReasoningConstraints, ReasoningEngine, ReasoningMode, ReasoningRequest},
 };
 
 const SYSTEM_INSTRUCTIONS: &str = r#"
@@ -229,6 +230,22 @@ pub enum BrainAction {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ActionCandidate {
+    pub id: String,
+    pub action: BrainAction,
+    /// Model-estimated usefulness, used only to rank alternatives.
+    pub expected_value: f32,
+    /// Model-estimated resource cost, used only to rank alternatives.
+    pub cost: f32,
+    /// Model-estimated risk, used only to rank alternatives.
+    pub risk: f32,
+    /// Model-estimated evidence strength, not a calibrated probability.
+    pub evidence_strength: f32,
+    #[serde(default)]
+    pub steps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct BrainTurn {
     pub intent_summary: String,
     #[serde(default)]
@@ -239,6 +256,9 @@ pub struct BrainTurn {
     pub unknowns: Vec<String>,
     pub decision_summary: String,
     pub action: BrainAction,
+    /// Optional branches for deliberate choice; the direct action is used when empty.
+    #[serde(default)]
+    pub alternatives: Vec<ActionCandidate>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -257,6 +277,7 @@ pub enum BrainEvent {
     MemoryRecalled { count: usize },
     MemoryRetrievalFailed { reason: String },
     ModelTurn { cycle: usize, summary: String },
+    ActionRanked { candidate_id: String, score: f32 },
     ModelOutputRejected { cycle: usize, reason: String },
     ToolExecuted { name: String, evidence_id: String },
     ToolRejected { name: String, reason: String },
@@ -408,7 +429,21 @@ impl BrainRuntime {
                 summary: truncate(&turn.decision_summary, 500),
             });
 
-            match turn.action {
+            let (next_action, ranking) = match self.select_action(
+                &turn, &report.contract, &report.beliefs.evidence
+            ) {
+                Ok(selection) => selection,
+                Err(reason) => {
+                    report.verification_failures.push(reason.clone());
+                    report.events.push(BrainEvent::ModelOutputRejected { cycle, reason });
+                    continue;
+                }
+            };
+            if let Some((candidate_id, score)) = ranking {
+                report.events.push(BrainEvent::ActionRanked { candidate_id, score });
+            }
+
+            match next_action {
                 BrainAction::CallTool { name, arguments, purpose } => {
                     let catalog = tools.available_tools();
                     let Some(spec) = catalog.iter().find(|item| item.name == name) else {
@@ -541,6 +576,58 @@ impl BrainRuntime {
         Ok(report)
     }
 
+    fn select_action(
+        &self,
+        turn: &BrainTurn,
+        contract: &TaskContract,
+        evidence: &[Evidence],
+    ) -> Result<(BrainAction, Option<(String, f32)>), String> {
+        if turn.alternatives.is_empty() {
+            return Ok((turn.action.clone(), None));
+        }
+
+        let mut ids = std::collections::BTreeSet::new();
+        let mut candidates = Vec::with_capacity(turn.alternatives.len());
+        for alternative in &turn.alternatives {
+            if alternative.id.trim().is_empty() || !ids.insert(alternative.id.clone()) {
+                return Err("Action alternatives must have unique, non-empty IDs.".into());
+            }
+            let action = serde_json::to_string(&alternative.action)
+                .map_err(|error| format!("Could not encode candidate action: {error}"))?;
+            candidates.push(Candidate {
+                id: alternative.id.clone(),
+                action,
+                expected_value: alternative.expected_value,
+                cost: alternative.cost,
+                risk: alternative.risk,
+                evidence_strength: alternative.evidence_strength,
+                steps: alternative.steps.clone(),
+            });
+        }
+
+        let context = evidence.iter().take(12)
+            .map(|item| format!("[{}] {}", item.id, truncate(&item.content, 400)))
+            .collect::<Vec<_>>();
+        let result = ReasoningEngine.reason(ReasoningRequest {
+            objective: contract.objective.clone(),
+            context,
+            candidates,
+            constraints: ReasoningConstraints {
+                max_cost: 1.0,
+                max_risk: 1.0,
+                min_evidence: 0.0,
+                max_plan_steps: 12,
+            },
+            mode: ReasoningMode::Structured,
+        });
+        let decision = result.decision.ok_or_else(|| {
+            "No action alternative passed validation. The model must propose finite scores from 0 to 1.".to_owned()
+        })?;
+        let action = serde_json::from_str::<BrainAction>(&decision.action)
+            .map_err(|error| format!("The selected action was not valid: {error}"))?;
+        Ok((action, Some((decision.candidate_id, decision.score))))
+    }
+
     fn build_prompt(
         &self,
         report: &BrainRunReport,
@@ -578,6 +665,15 @@ impl BrainRuntime {
                 }],
                 "unknowns": ["string; include other/unmodelled possibilities"],
                 "decision_summary": "short string; no private chain-of-thought",
+                "alternatives": [{
+                    "id": "string",
+                    "action": {"type": "call_tool | ask_user | request_scope_approval | final"},
+                    "expected_value": "number 0..1",
+                    "cost": "number 0..1",
+                    "risk": "number 0..1",
+                    "evidence_strength": "number 0..1",
+                    "steps": ["string"]
+                }],
                 "action": {
                     "type": "call_tool | ask_user | request_scope_approval | final",
                     "name": "required for call_tool",
@@ -773,6 +869,48 @@ mod tests {
         ).expect("brain run");
         assert_eq!(report.status, BrainRunStatus::NeedsApproval);
         assert_eq!(report.tool_calls, 0);
+    }
+
+    #[test]
+    fn ranks_alternatives_before_taking_the_next_action() {
+        let model = MockModel {
+            outputs: std::cell::RefCell::new(vec![json!({
+                "intent_summary":"Explain the supplied result",
+                "subgoals":["Compare two answer strategies"],
+                "hypotheses":[],
+                "unknowns":[],
+                "decision_summary":"The higher-evidence, higher-value candidate wins",
+                "action":{"type":"ask_user","question":"Fallback question"},
+                "alternatives":[
+                    {
+                        "id":"weak",
+                        "action":{"type":"final","answer":"Weak answer","evidence_ids":["user-context-1"]},
+                        "expected_value":0.2,
+                        "cost":0.1,
+                        "risk":0.1,
+                        "evidence_strength":0.7,
+                        "steps":[]
+                    },
+                    {
+                        "id":"strong",
+                        "action":{"type":"final","answer":"Selected answer","evidence_ids":["user-context-1"]},
+                        "expected_value":0.95,
+                        "cost":0.1,
+                        "risk":0.05,
+                        "evidence_strength":1.0,
+                        "steps":[]
+                    }
+                ]
+            }).to_string()]),
+        };
+        let report = BrainRuntime.run(
+            &model, &mut NoTools, &PassingVerifier, contract(), None, None,
+            ReasoningBudget::default(),
+        ).expect("brain run");
+        assert_eq!(report.final_answer.as_deref(), Some("Selected answer"));
+        assert!(report.events.iter().any(|event| matches!(
+            event, BrainEvent::ActionRanked { candidate_id, .. } if candidate_id == "strong"
+        )));
     }
 
     #[test]
