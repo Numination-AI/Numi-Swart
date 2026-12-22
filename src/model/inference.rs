@@ -9,6 +9,10 @@ pub enum InferenceError {
 }
 
 /// Contract for the future Candle-backed local decoder.
+///
+/// `generate` receives prompt token IDs and must return only the generated
+/// continuation IDs, excluding the prompt prefix. The Brain runtime combines
+/// this backend with the Unigram tokenizer to produce structured model turns.
 pub trait GenerationBackend: Send + Sync {
     fn generate(
         &self,
