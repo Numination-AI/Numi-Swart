@@ -126,7 +126,7 @@ impl ReasoningEngine {
                     - candidate.cost * 0.25
                     - candidate.risk * 0.5
             } else {
-                f32::NEG_INFINITY
+                0.0
             };
             CandidateEvaluation {
                 candidate_id: candidate.id.clone(),
