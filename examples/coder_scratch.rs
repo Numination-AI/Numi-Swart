@@ -2,13 +2,12 @@
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::{env, path::PathBuf};
 
-    use candle_core::Device;
     use numi_swart::{
         coder::{
             CargoValidationRunner, CoderBudget, CoderRequest, CoderRuntime,
             IndexLimits, LocalCoderEnvironment, ValidationCommand,
         },
-        model::scratch::ScratchByteEngine,
+        model::{device::select_device, scratch::ScratchUnigramEngine},
     };
 
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -58,7 +57,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Err("provide at least one --allow-path to confine Coder file access and patches".into());
     }
 
-    let engine = ScratchByteEngine::from_local_dir(&model_dir, Device::Cpu)?;
+    let device = select_device().map_err(std::io::Error::other)?;
+    eprintln!("inference_device={device:?}");
+    let engine = ScratchUnigramEngine::from_local_dir(&model_dir, device)?;
+    engine.ensure_chat_ready(&model_dir)?;
     let mut environment = LocalCoderEnvironment::new(&workspace, CargoValidationRunner)?;
     let request = CoderRequest {
         objective,

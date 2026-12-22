@@ -2,8 +2,8 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, path::Path};
 
-    use candle_core::{DType, Device};
-    use numi_swart::{config::AppConfig, model::candle_engine::CandleLlamaEngine};
+    use candle_core::DType;
+    use numi_swart::{config::AppConfig, model::{candle_engine::CandleLlamaEngine, device::select_device}};
 
     let config_path =
         env::var("NUMI_CONFIG").unwrap_or_else(|_| "config/default.json".to_owned());
@@ -35,8 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Path::new(&local_dir).display()
         ).into());
     }
+    let device = select_device().map_err(std::io::Error::other)?;
     let engine=CandleLlamaEngine::from_local_dir(
-        &local_dir,Device::Cpu,dtype,config.model.max_context_tokens
+        &local_dir,device,dtype,config.model.max_context_tokens
     )?;
 
     let answer = engine.generate_text(&prompt, max_new_tokens)?;

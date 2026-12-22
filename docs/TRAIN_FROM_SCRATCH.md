@@ -1,79 +1,77 @@
-# Numi-Swart: entrenamiento reproducible
+# Numi-Swart: entrenamiento desde cero
 
-## Qué ejecuta el entrenador
+Numi-Swart se inicializa con pesos aleatorios. No descarga ni carga un modelo base. El flujo correcto tiene dos etapas diferentes: preentrenamiento autoregresivo con texto general y ajuste supervisado con conversaciones.
 
-El ejemplo `train_from_scratch` carga por defecto los tres corpus versionados:
-- `assets/training/swart_coder_seed.jsonl`;
-- `assets/training/swart_interaction_seed.jsonl`;
-- `assets/training/swart_capabilities_seed.jsonl`.
+## 1. Preparar el corpus
 
-No es necesario concatenarlos manualmente. También puedes indicar varios archivos mediante `--dataset`.
+El preentrenamiento acepta archivos de texto UTF-8, una línea por fragmento o documento. Se pueden pasar varios archivos. Usa datos que tengas derecho a utilizar y conserva sus licencias y atribuciones.
 
-Para JSONL con `messages`, cada mensaje `assistant` se convierte en un objetivo supervisado independiente: todos los mensajes anteriores (system, user, tool y assistant previos) son contexto y la pérdida se calcula sobre la respuesta assistant. Las etiquetas de `metadata` no se entrenan. Los archivos de texto plano conservan next-token training.
+No uses los archivos de semilla swart_*_seed.jsonl como corpus de preentrenamiento: son ejemplos supervisados de capacidades y conversaciones, no texto general suficiente para aprender un idioma.
 
-Los ejemplos se deduplican por contenido y se separan de forma determinista por conversación en train/validation. La validación no se utiliza para actualizar pesos. Las ventanas de entrenamiento se mezclan por época con una semilla reproducible. El checkpoint guarda `training_state.json` y `training_manifest.json` con métricas y archivos de entrada.
+## 2. Preentrenar desde pesos aleatorios
 
-## Entrenamiento en Colab
+En Colab, primero compila con CUDA. La instalación del toolkit y el driver CUDA debe corresponder al runtime de Colab:
 
-Desde la raíz del repositorio:
-
-```python
+```bash
 %cd /content/Numi-Swart
 !git pull --ff-only origin main
-!NUMI_TRAIN_STEPS=250 NUMI_CONTEXT_LENGTH=512 cargo run --release --features candle-engine --example train_from_scratch -- --output /content/numi-swart-skills
+!cargo run --release --features "candle-engine cuda" --example train_from_scratch -- \\
+  --stage pretrain \\
+  --dataset /content/corpus/espanol_01.txt \\
+  --dataset /content/corpus/codigo_01.txt \\
+  --output /content/numi-swart-skills \\
+  --vocab-size 32000 \\
+  --steps 100000 \\
+  --context 1024 \\
+  --hidden 256 \\
+  --intermediate 1024 \\
+  --layers 4 \\
+  --heads 8
 ```
 
-El comando anterior usa los tres corpus por defecto. Para elegir datasets manualmente:
+Puedes seleccionar el dispositivo explícitamente con NUMI_DEVICE=cuda; auto intenta CUDA y recurre a CPU si el binario se compiló sin soporte CUDA o no encuentra GPU. En la configuración predeterminada se intenta usar una GPU solo cuando se compiló la feature cuda.
+
+El vocabulario Unigram se entrena a partir del split de entrenamiento y se guarda como tokenizer.json. Ese mismo archivo es obligatorio para seguir entrenando o generar texto. El número de pasos no reemplaza el volumen del corpus: para esta arquitectura, la referencia de entrenamiento es del orden de cientos de millones de tokens, no unos cientos de ejemplos.
+
+## 3. Ajustar con conversaciones
+
+El ajuste supervisado solo se permite si ya existe un checkpoint de preentrenamiento completo. Se conserva el mismo tokenizador y la misma arquitectura:
 
 ```bash
-cargo run --release --features candle-engine --example train_from_scratch -- --dataset assets/training/swart_coder_seed.jsonl --dataset assets/training/swart_interaction_seed.jsonl --dataset assets/training/swart_capabilities_seed.jsonl --output /content/numi-swart-skills --steps 250 --context 512
+!cargo run --release --features "candle-engine cuda" --example train_from_scratch -- \\
+  --stage sft \\
+  --dataset assets/training/conversations.jsonl \\
+  --output /content/numi-swart-skills \\
+  --resume-weights \\
+  --steps 10000
 ```
 
-## Variables y opciones
+Los registros ChatML entrenan cada respuesta del asistente usando los mensajes anteriores como contexto. La pérdida no se calcula sobre los turnos del usuario ni sobre las etiquetas de metadata.
 
-- `NUMI_TRAIN_STEPS` / `--steps`: actualizaciones AdamW.
-- `NUMI_LEARNING_RATE` / `--learning-rate`: tasa de aprendizaje.
-- `NUMI_CONTEXT_LENGTH` / `--context`: contexto máximo, limitado por la arquitectura (hasta 4096).
-- `NUMI_HIDDEN_SIZE` / `--hidden`: dimensión oculta.
-- `NUMI_INTERMEDIATE_SIZE` / `--intermediate`: dimensión feed-forward; al definir hidden por variable de entorno se usa 4x salvo que se indique esta opción.
-- `NUMI_LAYERS` / `--layers`: bloques Transformer.
-- `NUMI_HEADS` / `--heads`: cabezas de atención; hidden debe ser divisible entre heads.
-- `NUMI_VALIDATION_PERCENT` / `--validation-percent`: reserva determinista (0–50%; predeterminado 10).
-- `NUMI_SEED` / `--seed`: semilla de mezcla reproducible.
-- `NUMI_RESUME_WEIGHTS=1` / `--resume-weights`: carga pesos existentes si la arquitectura coincide. Reinicia momentos AdamW.
-- `--dataset FILE`: se puede repetir. Si no aparece, usa los tres corpus estándar del repositorio.
-- `--output DIR`: carpeta de salida del checkpoint.
+Para el ajuste supervisado, añade corpus conversacional real, variado y revisado. Los 118 ejemplos de semilla del repositorio sirven para probar el cargador y cubrir habilidades, no para convertir pesos aleatorios en un asistente natural.
 
-El entrenador actual usa CPU. No activa CUDA y no restaura momentos internos de AdamW. Un contexto mayor, más capas o más pasos incrementan el coste de memoria y tiempo.
-
-## Archivos exportados
-
-- `model.safetensors`: pesos.
-- `config.json`: arquitectura.
-- `byte_tokenizer.json`: tokenizador byte-level.
-- `training_state.json`: pérdidas, validación, pasos y semilla.
-- `training_manifest.json`: datasets, documentos y ventanas.
-
-## Ejecutar el checkpoint
-
-Conversación normal:
+## 4. Ejecutar
 
 ```bash
-cargo run --release --features candle-engine --example chat_scratch -- /content/numi-swart-skills "Explica qué es una API REST"
+!NUMI_DEVICE=cuda cargo run --release --features "candle-engine cuda" --example chat_scratch -- \\
+  /content/numi-swart-skills \\
+  "Explícame cómo funcionan las APIs REST"
 ```
 
-Usar el runtime Coder sobre un workspace local:
+La generación usa temperatura y top-k, configurables con NUMI_TEMPERATURE y NUMI_TOP_K. El runtime valida que el checkpoint tenga etapas de preentrenamiento y SFT y un volumen mínimo de entrenamiento relacionado con el tamaño del modelo. Esa validación evita probar checkpoints claramente incompletos; no garantiza calidad ni sustituye la evaluación.
 
-```bash
-cargo run --release --features candle-engine --example coder_scratch -- /content/numi-swart-skills ./mi-proyecto --allow-path src "Revisa los errores del proyecto"
-```
+Para inspeccionar experimentalmente un checkpoint inmaduro se puede establecer NUMI_ALLOW_UNDERTRAINED=1. No es una opción de producción.
 
-El ejemplo Coder exige al menos un `--allow-path` para confinar lectura y parches. Las validaciones Cargo no se autorizan automáticamente; añade, por ejemplo, `--approve cargo_test` para aprobar exactamente ese perfil. El contexto se limita al tamaño del checkpoint scratch.
+## 5. Checkpoint y métricas
 
-## Evaluación
+- model.safetensors: pesos del Transformer entrenado desde cero.
+- config.json: dimensiones y los IDs del vocabulario.
+- tokenizer.json: tokenizador Unigram entrenado.
+- training_state.json: pérdidas, ventanas, pasos, parámetros, tokens acumulados de preentrenamiento y SFT.
+- training_manifest.json: archivos y métricas del split utilizado en la etapa actual.
 
-La pérdida de entrenamiento y validación permite detectar sobreajuste básico; no mide por sí sola que el modelo sepa programar. Mantén pruebas separadas por competencia y revisa las respuestas en prompts no vistos. No añadas las respuestas del conjunto de evaluación al entrenamiento.
+Al usar --resume-weights, Numi-Swart recupera arquitectura, tokenizador y pesos del checkpoint; los parámetros de arquitectura pasados por CLI no sustituyen los guardados. Los estados internos de AdamW todavía se reinician.
 
-## Límites
+## Límites reales
 
-El Transformer scratch sigue siendo un prototipo pequeño, inicializado desde cero y con tokenizador de bytes de 259 tokens. Los 118 ejemplos incluidos son una semilla de cobertura, no un corpus de preentrenamiento suficiente para dominar 86 competencias. El entrenamiento desde cero con tan pocos ejemplos no produce conocimientos generales comparables a un modelo preentrenado. El siguiente salto requiere corpus grandes y autorizados, tokenizer entrenado, arquitectura escalable y entrenamiento GPU real.
+Esta implementación corrige la incoherencia entre el tokenizador de entrenamiento e inferencia, evita la decodificación de bytes UTF-8 inválidos, separa preentrenamiento de SFT, y habilita Candle CUDA. No puede fabricar fluidez con el corpus de semilla. Un modelo inicializado desde cero necesita un corpus grande y autorizado, entrenamiento GPU sostenido, ajuste conversacional y evaluación sobre preguntas no vistas. La relación tokens/parámetros del guard es una referencia de volumen, no una garantía de que el modelo ya responda bien.

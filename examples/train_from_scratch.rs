@@ -2,14 +2,22 @@
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::{env, path::PathBuf};
 
-    use candle_core::Device;
-    use numi_swart::training::{NeuralTrainingConfig, train_from_jsonl_paths};
+    use numi_swart::{model::device::select_device, training::{NeuralTrainingConfig, TrainingStage, train_from_jsonl_paths}};
 
     let mut config = NeuralTrainingConfig::default();
     let mut datasets = Vec::<PathBuf>::new();
     let mut output = PathBuf::from("/content/numi-swart-skills");
 
     if let Ok(value) = env::var("NUMI_TRAIN_STEPS") { config.steps = value.parse()?; }
+    if let Ok(value) = env::var("NUMI_VOCAB_SIZE") { config.tokenizer.vocab_size = value.parse()?; }
+    if let Ok(value) = env::var("NUMI_TRAIN_STAGE") {
+        config.stage = match value.to_ascii_lowercase().as_str() {
+            "auto" => TrainingStage::Auto,
+            "pretrain" => TrainingStage::Pretrain,
+            "sft" | "supervised_finetuning" => TrainingStage::SupervisedFineTuning,
+            _ => return Err("NUMI_TRAIN_STAGE must be auto, pretrain or sft".into()),
+        };
+    }
     if let Ok(value) = env::var("NUMI_LEARNING_RATE") { config.learning_rate = value.parse()?; }
     if let Ok(value) = env::var("NUMI_CONTEXT_LENGTH") { config.model.max_position_embeddings = value.parse()?; }
     if let Ok(value) = env::var("NUMI_HIDDEN_SIZE") {
@@ -51,6 +59,23 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let value = args.get(index).ok_or("--output requires a directory")?;
                 output = PathBuf::from(value);
             }
+            "--stage" => {
+                index += 1;
+                config.stage = match args.get(index).ok_or("--stage requires auto, pretrain or sft")?.as_str() {
+                    "auto" => TrainingStage::Auto,
+                    "pretrain" => TrainingStage::Pretrain,
+                    "sft" => TrainingStage::SupervisedFineTuning,
+                    other => return Err(format!("unsupported training stage: {other}").into()),
+                };
+            }
+            "--vocab-size" => {
+                index += 1;
+                config.tokenizer.vocab_size = args.get(index).ok_or("--vocab-size requires a number")?.parse()?;
+            }
+            "--max-piece-length" => {
+                index += 1;
+                config.tokenizer.max_piece_length = args.get(index).ok_or("--max-piece-length requires a number")?.parse()?;
+            }
             "--steps" => {
                 index += 1;
                 config.steps = args.get(index).ok_or("--steps requires a number")?.parse()?;
@@ -89,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--resume-weights" => config.resume_weights = true,
             "--help" | "-h" => {
-                println!("train_from_scratch --dataset FILE [--dataset FILE ...] --output DIR [--steps N] [--context N] [--hidden N] [--intermediate N] [--layers N] [--heads N] [--validation-percent N] [--seed N] [--resume-weights]");
+                println!("train_from_scratch --dataset FILE [--dataset FILE ...] --output DIR [--stage pretrain|sft|auto] [--vocab-size N] [--steps N] [--context N] [--hidden N] [--intermediate N] [--layers N] [--heads N] [--validation-percent N] [--seed N] [--resume-weights]");
                 return Ok(());
             }
             other => return Err(format!("unknown argument: {other}").into()),
@@ -105,7 +130,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ].into_iter().map(PathBuf::from).collect();
     }
 
-    let summary = train_from_jsonl_paths(&datasets, output, config, Device::Cpu)?;
+    let device = select_device().map_err(std::io::Error::other)?;
+    println!("training_device={device:?}");
+    let summary = train_from_jsonl_paths(&datasets, output, config, device)?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
 }

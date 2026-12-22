@@ -1,7 +1,5 @@
-//! Numi-Swart's first decoder-only Transformer, initialized and trained locally.
-//!
-//! This is a byte-level prototype. Its checkpoint is deliberately separate from
-//! the legacy LLaMA + Unigram loader until a compatible tokenizer adapter exists.
+//! Numi-Swart decoder-only Transformer using the same trained Unigram tokenizer
+//! for pretraining, supervised fine-tuning, and inference.
 
 use std::{error::Error, fs, path::Path};
 
@@ -9,19 +7,22 @@ use candle_core::{D, DType, Device, Tensor};
 use candle_nn::{
     embedding, layer_norm, linear, Embedding, LayerNorm, Linear, Module, VarBuilder, VarMap,
 };
+use numi_tokenizer::UnigramTokenizer;
 use serde::{Deserialize, Serialize};
 
-pub const BYTE_VOCAB_SIZE: usize = 259;
-pub const BOS_TOKEN_ID: u32 = 0;
-pub const EOS_TOKEN_ID: u32 = 1;
-pub const PAD_TOKEN_ID: u32 = 2;
-pub const BYTE_TOKEN_OFFSET: u32 = 3;
+pub const DEFAULT_VOCAB_SIZE: usize = 32_000;
+pub const MIN_PRETRAIN_TOKENS_PER_PARAMETER: u64 = 20;
+pub const MIN_CHAT_SFT_TOKENS: u64 = 100_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ScratchModelConfig {
     pub format_version: u32,
     pub architecture: String,
     pub vocab_size: usize,
+    pub unk_token_id: u32,
+    pub bos_token_id: u32,
+    pub eos_token_id: u32,
+    pub pad_token_id: u32,
     pub hidden_size: usize,
     pub intermediate_size: usize,
     pub num_layers: usize,
@@ -32,25 +33,40 @@ pub struct ScratchModelConfig {
 impl Default for ScratchModelConfig {
     fn default() -> Self {
         Self {
-            format_version: 1,
-            architecture: "numi_scratch_decoder".to_owned(),
-            vocab_size: BYTE_VOCAB_SIZE,
-            hidden_size: 64,
-            intermediate_size: 128,
-            num_layers: 2,
-            num_attention_heads: 4,
-            max_position_embeddings: 256,
+            format_version: 2,
+            architecture: "numi_unigram_decoder".to_owned(),
+            vocab_size: DEFAULT_VOCAB_SIZE,
+            unk_token_id: 0,
+            bos_token_id: 1,
+            eos_token_id: 2,
+            pad_token_id: 3,
+            hidden_size: 256,
+            intermediate_size: 1024,
+            num_layers: 4,
+            num_attention_heads: 8,
+            max_position_embeddings: 1024,
         }
     }
 }
 
 impl ScratchModelConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.format_version != 1 || self.architecture != "numi_scratch_decoder" {
-            return Err("unsupported Numi-Swart scratch checkpoint format");
+        if self.format_version != 2 || self.architecture != "numi_unigram_decoder" {
+            return Err("unsupported Numi-Swart Unigram checkpoint format");
         }
-        if self.vocab_size != BYTE_VOCAB_SIZE {
-            return Err("byte tokenizer requires exactly 259 vocabulary entries");
+        if self.vocab_size < 4 {
+            return Err("Unigram vocabulary must contain the four special tokens");
+        }
+        if [
+            self.unk_token_id,
+            self.bos_token_id,
+            self.eos_token_id,
+            self.pad_token_id,
+        ]
+        .iter()
+        .any(|id| *id as usize >= self.vocab_size)
+        {
+            return Err("special token ID is outside the model vocabulary");
         }
         if self.hidden_size == 0
             || self.intermediate_size == 0
@@ -63,42 +79,16 @@ impl ScratchModelConfig {
         if self.hidden_size % self.num_attention_heads != 0 {
             return Err("hidden_size must be divisible by num_attention_heads");
         }
-        if self.hidden_size > 1024
-            || self.intermediate_size > 4096
-            || self.num_layers > 24
+        if self.hidden_size > 2048
+            || self.intermediate_size > 8192
+            || self.num_layers > 32
             || self.num_attention_heads > 32
-            || self.max_position_embeddings > 4096
+            || self.max_position_embeddings > 8192
         {
-            return Err("scratch model dimensions exceed the safe prototype limits");
+            return Err("scratch model dimensions exceed the configured limits");
         }
         Ok(())
     }
-}
-
-/// Fixed byte tokenizer: BOS=0, EOS=1, PAD=2, UTF-8 bytes=3..258.
-/// No pretrained vocabulary or external tokenizer file is required.
-pub fn encode_bytes(text: &str, add_eos: bool) -> Vec<u32> {
-    let mut ids = Vec::with_capacity(text.len() + 2);
-    ids.push(BOS_TOKEN_ID);
-    ids.extend(text.as_bytes().iter().map(|byte| BYTE_TOKEN_OFFSET + u32::from(*byte)));
-    if add_eos {
-        ids.push(EOS_TOKEN_ID);
-    }
-    ids
-}
-
-pub fn decode_bytes(ids: &[u32]) -> String {
-    let bytes = ids
-        .iter()
-        .filter_map(|id| {
-            if (BYTE_TOKEN_OFFSET..BYTE_TOKEN_OFFSET + 256).contains(id) {
-                Some((id - BYTE_TOKEN_OFFSET) as u8)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 struct TransformerBlock {
@@ -159,7 +149,13 @@ impl TransformerBlock {
             .transpose(1, 2)?
             .contiguous()?;
 
-        let mask = causal_mask(sequence, input.device())?;
+        let mut mask_values = vec![0.0f32; sequence * sequence];
+        for row in 0..sequence {
+            for column in (row + 1)..sequence {
+                mask_values[row * sequence + column] = -1.0e9;
+            }
+        }
+        let mask = Tensor::from_vec(mask_values, (1, 1, sequence, sequence), input.device())?;
         let scores = query
             .matmul(&key.transpose(2, 3)?)?
             .affine(1.0 / (self.head_dim as f64).sqrt(), 0.0)?
@@ -171,28 +167,18 @@ impl TransformerBlock {
             .contiguous()?
             .reshape((batch, sequence, self.hidden_size))?;
         let attended = self.attention_output.forward(&attended)?;
-        let hidden = (input + &attended)?;
+        let hidden = input + &attended;
 
         let normalized = self.feed_forward_norm.forward(&hidden)?;
         let gate = candle_nn::ops::silu(&self.gate.forward(&normalized)?)?;
         let up = self.up.forward(&normalized)?;
-        let gated = (&gate * &up)?;
+        let gated = &gate * &up;
         let feed_forward = self.down.forward(&gated)?;
         &hidden + &feed_forward
     }
 }
 
-fn causal_mask(sequence: usize, device: &Device) -> candle_core::Result<Tensor> {
-    let mut values = vec![0.0f32; sequence * sequence];
-    for row in 0..sequence {
-        for column in (row + 1)..sequence {
-            values[row * sequence + column] = -1.0e9;
-        }
-    }
-    Tensor::from_vec(values, (1, 1, sequence, sequence), device)
-}
-
-pub struct ScratchByteTransformer {
+pub struct ScratchTransformer {
     config: ScratchModelConfig,
     token_embeddings: Embedding,
     position_embeddings: Embedding,
@@ -201,7 +187,7 @@ pub struct ScratchByteTransformer {
     language_model_head: Linear,
 }
 
-impl ScratchByteTransformer {
+impl ScratchTransformer {
     pub fn new(vb: VarBuilder<'_>, config: ScratchModelConfig) -> candle_core::Result<Self> {
         config
             .validate()
@@ -265,18 +251,17 @@ impl ScratchByteTransformer {
         }
         let hidden = self.final_norm.forward(&hidden)?;
         let logits = self.language_model_head.forward(&hidden)?;
-        let _ = batch;
         logits.to_dtype(DType::F32)
     }
 }
 
-/// Own-format checkpoint loader and local greedy decoder for the byte tokenizer.
-pub struct ScratchByteEngine {
-    model: ScratchByteTransformer,
+pub struct ScratchUnigramEngine {
+    model: ScratchTransformer,
+    tokenizer: UnigramTokenizer,
     device: Device,
 }
 
-impl ScratchByteEngine {
+impl ScratchUnigramEngine {
     pub fn from_local_dir(
         directory: impl AsRef<Path>,
         device: Device,
@@ -288,15 +273,71 @@ impl ScratchByteEngine {
             .validate()
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
 
+        let tokenizer = UnigramTokenizer::from_file(directory.join("tokenizer.json"))?;
+        if tokenizer.vocab_size() != config.vocab_size
+            || tokenizer.unk_id() != config.unk_token_id
+            || tokenizer.bos_id() != config.bos_token_id
+            || tokenizer.eos_id() != config.eos_token_id
+            || tokenizer.pad_id() != config.pad_token_id
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "checkpoint tokenizer and model config do not match",
+            )
+            .into());
+        }
+
         let mut varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
-        let model = ScratchByteTransformer::new(vb, config)?;
+        let model = ScratchTransformer::new(vb, config)?;
         varmap.load(directory.join("model.safetensors"))?;
-        Ok(Self { model, device })
+        Ok(Self {
+            model,
+            tokenizer,
+            device,
+        })
+    }
+
+    pub fn config(&self) -> &ScratchModelConfig {
+        self.model.config()
     }
 
     pub fn context_length(&self) -> usize {
         self.model.config.max_position_embeddings
+    }
+
+    pub fn ensure_chat_ready(
+        &self,
+        directory: impl AsRef<Path>,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        if std::env::var("NUMI_ALLOW_UNDERTRAINED")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        {
+            eprintln!("warning: NUMI_ALLOW_UNDERTRAINED bypasses the training-volume guard");
+            return Ok(());
+        }
+
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.as_ref().join("training_state.json"))?)?;
+        let pretraining_tokens = state["pretraining_tokens"].as_u64().unwrap_or(0);
+        let sft_tokens = state["supervised_finetuning_tokens"].as_u64().unwrap_or(0);
+        let parameter_count = state["parameter_count"].as_u64().unwrap_or(0);
+        let required_pretraining = parameter_count
+            .saturating_mul(MIN_PRETRAIN_TOKENS_PER_PARAMETER);
+
+        if parameter_count == 0
+            || pretraining_tokens < required_pretraining
+            || sft_tokens < MIN_CHAT_SFT_TOKENS
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "checkpoint is not ready for chat: pretraining={pretraining_tokens} tokens (training-volume target >= {required_pretraining}), SFT={sft_tokens} tokens (target >= {MIN_CHAT_SFT_TOKENS}), parameters={parameter_count}. Train on a large raw-text corpus first, then fine-tune on conversations. These are minimum volume checks, not a quality guarantee."
+                ),
+            )
+            .into());
+        }
+        Ok(())
     }
 
     pub fn generate_text(
@@ -308,26 +349,40 @@ impl ScratchByteEngine {
             .map(|(text, _)| text)
     }
 
-    /// Returns decoded text and the exact number of generated byte tokens.
     pub fn generate_text_with_count(
         &self,
         prompt: &str,
         max_new_tokens: usize,
     ) -> Result<(String, usize), Box<dyn Error + Send + Sync>> {
-        let mut context = encode_bytes(prompt, false);
+        self.generate_text_with_settings(prompt, max_new_tokens, 0.8, 40, 13_371)
+    }
+
+    pub fn generate_text_with_settings(
+        &self,
+        prompt: &str,
+        max_new_tokens: usize,
+        temperature: f32,
+        top_k: usize,
+        seed: u64,
+    ) -> Result<(String, usize), Box<dyn Error + Send + Sync>> {
+        let mut context = Vec::with_capacity(self.context_length());
+        context.push(self.model.config.bos_token_id);
+        context.extend(self.tokenizer.encode(prompt)?);
         if context.len() > self.context_length() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
-                    "prompt has {} byte tokens but model context is {}",
+                    "prompt has {} tokens but model context is {}",
                     context.len(),
                     self.context_length()
                 ),
-            ).into());
+            )
+            .into());
         }
 
         let mut generated = Vec::with_capacity(max_new_tokens.min(1024));
         let limit = max_new_tokens.min(1024);
+        let mut random_state = seed.max(1);
 
         for _ in 0..limit {
             if context.len() > self.context_length() {
@@ -338,75 +393,136 @@ impl ScratchByteEngine {
                 compacted.extend_from_slice(&context[tail_start..]);
                 context = compacted;
             }
-            let input = Tensor::from_vec(
-                context.clone(),
-                (1, context.len()),
-                &self.device,
+            let input = Tensor::from_vec(context.clone(), (1, context.len()), &self.device)?;
+            let logits = self.model.forward(&input)?.get(0)?.get(context.len() - 1)?;
+            let next_token = sample_next_token(
+                &logits,
+                temperature,
+                top_k,
+                &self.model.config,
+                &mut random_state,
             )?;
-            let logits = self.model.forward(&input)?;
-            let last_position = logits
-                .get(0)?
-                .get(context.len() - 1)?;
-            let next_token = last_position.argmax(D::Minus1)?.to_scalar::<u32>()?;
-            if next_token == EOS_TOKEN_ID {
+            if next_token == self.model.config.eos_token_id {
                 break;
             }
             context.push(next_token);
             generated.push(next_token);
         }
+
         let generated_count = generated.len();
-        Ok((decode_bytes(&generated), generated_count))
+        let text = self.tokenizer.decode(&generated)?;
+        Ok((text, generated_count))
     }
 }
 
+fn sample_next_token(
+    logits: &Tensor,
+    temperature: f32,
+    top_k: usize,
+    config: &ScratchModelConfig,
+    random_state: &mut u64,
+) -> Result<u32, Box<dyn Error + Send + Sync>> {
+    let mut values = logits.to_vec1::<f32>()?;
+    for (index, value) in values.iter_mut().enumerate() {
+        if index as u32 == config.unk_token_id
+            || index as u32 == config.bos_token_id
+            || index as u32 == config.pad_token_id
+            || !value.is_finite()
+        {
+            *value = f32::NEG_INFINITY;
+        }
+    }
+
+    if temperature <= 0.0 || top_k == 1 {
+        let (index, _) = values
+            .iter()
+            .enumerate()
+            .max_by(|left, right| left.1.total_cmp(right.1))
+            .ok_or_else(|| std::io::Error::other("model returned no valid logits"))?;
+        return Ok(*index as u32);
+    }
+
+    let mut candidates = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| value.is_finite())
+        .map(|(index, value)| (index, *value / temperature))
+        .collect::<Vec<_>>();
+    candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
+    candidates.truncate(top_k.max(1).min(candidates.len()));
+    let max_logit = candidates
+        .first()
+        .map(|candidate| candidate.1)
+        .ok_or_else(|| std::io::Error::other("model returned no sampleable logits"))?;
+    let weights = candidates
+        .iter()
+        .map(|candidate| (candidate.1 - max_logit).exp() as f64)
+        .collect::<Vec<_>>();
+    let total = weights.iter().sum::<f64>();
+    if !total.is_finite() || total <= 0.0 {
+        return Ok(candidates[0].0 as u32);
+    }
+
+    *random_state ^= *random_state << 13;
+    *random_state ^= *random_state >> 7;
+    *random_state ^= *random_state << 17;
+    let sample = (*random_state as f64 / u64::MAX as f64) * total;
+    let mut cumulative = 0.0;
+    for (candidate, weight) in candidates.iter().zip(weights) {
+        cumulative += weight;
+        if sample <= cumulative {
+            return Ok(candidate.0 as u32);
+        }
+    }
+    Ok(candidates[0].0 as u32)
+}
 
 #[cfg(feature = "candle-engine")]
-impl crate::brain::runtime::BrainGenerator for ScratchByteEngine {
+impl crate::brain::runtime::BrainGenerator for ScratchUnigramEngine {
     fn generate(
         &self,
         prompt: &str,
         max_input_tokens: usize,
         max_new_tokens: usize,
     ) -> Result<crate::brain::runtime::GeneratedText, String> {
-        let input_tokens = encode_bytes(prompt, false).len();
+        let input_tokens = self
+            .tokenizer
+            .encode(prompt)
+            .map_err(|error| error.to_string())?
+            .len()
+            + 1;
         if input_tokens > max_input_tokens {
             return Err(format!(
-                "prompt needs {input_tokens} byte tokens but runtime budget is {max_input_tokens}"
+                "prompt needs {input_tokens} tokens but runtime budget is {max_input_tokens}"
             ));
         }
         if input_tokens > self.context_length() {
             return Err(format!(
-                "prompt needs {input_tokens} byte tokens but scratch model context is {}",
+                "prompt needs {input_tokens} tokens but model context is {}",
                 self.context_length()
             ));
         }
         let (text, generated_tokens) = self
             .generate_text_with_count(prompt, max_new_tokens)
             .map_err(|error| error.to_string())?;
-        Ok(crate::brain::runtime::GeneratedText { text, generated_tokens })
+        Ok(crate::brain::runtime::GeneratedText {
+            text,
+            generated_tokens,
+        })
     }
 
     fn count_tokens(&self, prompt: &str) -> Result<usize, String> {
-        Ok(encode_bytes(prompt, false).len())
+        self.tokenizer
+            .encode(prompt)
+            .map(|tokens| tokens.len() + 1)
+            .map_err(|error| error.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BYTE_VOCAB_SIZE, ScratchByteEngine, ScratchByteTransformer, ScratchModelConfig, VarBuilder, VarMap,
-        decode_bytes, encode_bytes,
-    };
+    use super::{ScratchModelConfig, ScratchTransformer, VarBuilder, VarMap};
     use candle_core::{DType, Device, Tensor};
-
-    #[test]
-    fn byte_tokenizer_round_trips_utf8() {
-        let text = "Numi-Swart: decisión honesta.";
-        let ids = encode_bytes(text, true);
-        assert_eq!(ids[0], 0);
-        assert_eq!(ids.last(), Some(&1));
-        assert_eq!(decode_bytes(&ids), text);
-    }
 
     #[test]
     fn scratch_config_rejects_invalid_attention_dimensions() {
@@ -420,6 +536,7 @@ mod tests {
     #[test]
     fn transformer_returns_logits_for_every_position() {
         let config = ScratchModelConfig {
+            vocab_size: 128,
             hidden_size: 16,
             intermediate_size: 32,
             num_layers: 1,
@@ -429,34 +546,10 @@ mod tests {
         };
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        let model = ScratchByteTransformer::new(vb, config).unwrap();
-        let input = Tensor::from_vec(vec![0u32, 3, 4, 5], (1, 4), &Device::Cpu).unwrap();
+        let model = ScratchTransformer::new(vb, config).unwrap();
+        let input = Tensor::from_vec(vec![1u32, 4, 5, 6], (1, 4), &Device::Cpu).unwrap();
         let logits = model.forward(&input).unwrap();
-        assert_eq!(logits.dims(), &[1, 4, BYTE_VOCAB_SIZE]);
+        assert_eq!(logits.dims(), &[1, 4, 128]);
         assert!(!varmap.all_vars().is_empty());
     }
-    #[test]
-    fn scratch_engine_implements_brain_generator_with_exact_byte_budgets() {
-        let config = ScratchModelConfig {
-            hidden_size: 16,
-            intermediate_size: 32,
-            num_layers: 1,
-            num_attention_heads: 2,
-            max_position_embeddings: 16,
-            ..ScratchModelConfig::default()
-        };
-        let varmap = VarMap::new();
-        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        let model = ScratchByteTransformer::new(vb, config).unwrap();
-        let engine = ScratchByteEngine { model, device: Device::Cpu };
-
-        assert_eq!(
-            crate::brain::runtime::BrainGenerator::count_tokens(&engine, "é").unwrap(),
-            3
-        );
-        assert!(
-            crate::brain::runtime::BrainGenerator::generate(&engine, &"x".repeat(20), 8, 4).is_err()
-        );
-    }
-
 }

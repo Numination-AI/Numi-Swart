@@ -1,11 +1,9 @@
-//! Training configuration. The Unigram training loop will be added after
-//! its Rust implementation and serialized output are covered by tests.
+//! Rust-native Unigram tokenizer training configuration.
 
 #[derive(Clone, Debug)]
 pub struct UnigramTrainingConfig {
     pub vocab_size: usize,
     pub max_piece_length: usize,
-    pub iterations: usize,
 }
 
 impl Default for UnigramTrainingConfig {
@@ -13,18 +11,17 @@ impl Default for UnigramTrainingConfig {
         Self {
             vocab_size: 32_000,
             max_piece_length: 16,
-            iterations: 4,
         }
     }
 }
 
 impl UnigramTrainingConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.vocab_size < 128 {
-            return Err("vocab_size must be at least 128");
+        if !(128..=200_000).contains(&self.vocab_size) {
+            return Err("vocab_size must be between 128 and 200000");
         }
-        if self.max_piece_length == 0 || self.iterations == 0 {
-            return Err("max_piece_length and iterations must be greater than zero");
+        if self.max_piece_length == 0 || self.max_piece_length > 128 {
+            return Err("max_piece_length must be between 1 and 128");
         }
         Ok(())
     }
@@ -35,7 +32,7 @@ mod tests {
     use super::UnigramTrainingConfig;
 
     #[test]
-    fn validates_training_parameters() {
+    fn validates_tokenizer_training_parameters() {
         assert!(UnigramTrainingConfig::default().validate().is_ok());
         let invalid = UnigramTrainingConfig {
             vocab_size: 64,

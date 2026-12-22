@@ -21,6 +21,7 @@ path = "src/main.rs"
 [features]
 default = ["api"]
 api = ["dep:axum", "dep:tokio", "dep:base64"]
+cuda = ["candle-engine", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 candle-engine = [
     "dep:candle-core",
     "dep:candle-nn",

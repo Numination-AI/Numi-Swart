@@ -1,5 +1,7 @@
 pub mod architecture;
 #[cfg(feature = "candle-engine")]
+pub mod device;
+#[cfg(feature = "candle-engine")]
 pub mod candle_engine;
 #[cfg(feature = "candle-engine")]
 pub mod scratch;

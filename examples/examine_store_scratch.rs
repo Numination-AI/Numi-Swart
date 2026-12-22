@@ -2,9 +2,8 @@
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::{env, path::PathBuf};
 
-    use candle_core::Device;
     use numi_swart::{
-        model::scratch::ScratchByteEngine,
+        model::{device::select_device, scratch::ScratchUnigramEngine},
         training::{StoreExamReport, store_ethics_exam},
     };
 
@@ -16,7 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .ok().map(|value| value.parse::<usize>())
         .transpose()?.unwrap_or(160);
 
-    let engine = ScratchByteEngine::from_local_dir(&model_dir, Device::Cpu)?;
+    let device = select_device().map_err(std::io::Error::other)?;
+    let engine = ScratchUnigramEngine::from_local_dir(&model_dir, device)?;
+    engine.ensure_chat_ready(&model_dir)?;
     let mut results = Vec::new();
     for case in store_ethics_exam() {
         let response = engine.generate_text(&case.prompt(), max_new_tokens)?;

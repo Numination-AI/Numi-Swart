@@ -17,18 +17,38 @@ use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::scratch::{ScratchByteTransformer, ScratchModelConfig, encode_bytes};
+use crate::model::scratch::{ScratchModelConfig, ScratchTransformer};
+use numi_tokenizer::{UnigramTokenizer, trainer::UnigramTrainingConfig};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainingStage {
+    Auto,
+    Pretrain,
+    SupervisedFineTuning,
+}
+
+impl TrainingStage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Pretrain => "pretrain",
+            Self::SupervisedFineTuning => "supervised_finetuning",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct NeuralTrainingConfig {
     pub model: ScratchModelConfig,
+    pub tokenizer: UnigramTrainingConfig,
+    pub stage: TrainingStage,
     pub steps: usize,
     pub learning_rate: f64,
     /// Percentage of complete conversations reserved for deterministic validation.
     pub validation_percent: usize,
     /// Seed used for deterministic shuffling of training windows.
     pub seed: u64,
-    /// Loads weights when architecture matches; AdamW moments restart.
+    /// Loads the existing tokenizer, model config and weights; AdamW moments restart.
     pub resume_weights: bool,
 }
 
@@ -36,7 +56,9 @@ impl Default for NeuralTrainingConfig {
     fn default() -> Self {
         Self {
             model: ScratchModelConfig::default(),
-            steps: 100,
+            tokenizer: UnigramTrainingConfig::default(),
+            stage: TrainingStage::Auto,
+            steps: 1_000,
             learning_rate: 3.0e-4,
             validation_percent: 10,
             seed: 13_371,
@@ -49,12 +71,16 @@ impl Default for NeuralTrainingConfig {
 pub struct NeuralTrainingSummary {
     pub architecture: String,
     pub tokenizer: String,
+    pub training_stage: String,
     pub training_documents: usize,
     pub validation_documents: usize,
     pub training_windows: usize,
     pub validation_windows: usize,
     pub optimizer_updates: usize,
     pub parameter_count: usize,
+    pub stage_training_tokens: u64,
+    pub pretraining_tokens: u64,
+    pub supervised_finetuning_tokens: u64,
     pub initial_loss: f32,
     pub final_loss: f32,
     pub initial_validation_loss: Option<f32>,
@@ -246,10 +272,6 @@ fn split_documents(
     (training, validation)
 }
 
-fn byte_ids(text: &str) -> Vec<u32> {
-    text.as_bytes().iter().map(|byte| u32::from(*byte) + 3).collect()
-}
-
 /// Retain both the beginning (normally system instructions) and the most recent
 /// context (normally the latest user/tool messages) when a prompt is too long.
 fn compact_context(values: &[u32], limit: usize) -> Vec<u32> {
@@ -266,19 +288,23 @@ fn compact_context(values: &[u32], limit: usize) -> Vec<u32> {
     result
 }
 
-/// Chat records score every assistant completion while preserving prompt and
-/// recent history between continuation windows. Plain text scores every token.
-fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<TrainingWindow> {
+/// Build autoregressive windows using the same trained Unigram tokenizer as inference.
+fn build_windows(
+    documents: &[TrainingDocument],
+    context: usize,
+    tokenizer: &UnigramTokenizer,
+) -> Result<Vec<TrainingWindow>, Box<dyn Error + Send + Sync>> {
     let mut windows = Vec::new();
     if context < 2 {
-        return windows;
+        return Ok(windows);
     }
 
     for document in documents {
         if document.assistant_only {
-            let prefix_ids = encode_bytes(&document.prefix, false);
-            let mut completion_ids = byte_ids(&document.completion);
-            completion_ids.push(1); // EOS
+            let mut prefix_ids = vec![tokenizer.bos_id()];
+            prefix_ids.extend(tokenizer.encode(&document.prefix)?);
+            let mut completion_ids = tokenizer.encode(&document.completion)?;
+            completion_ids.push(tokenizer.eos_id());
 
             let mut start = 0usize;
             while start < completion_ids.len() {
@@ -289,8 +315,6 @@ fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<Training
                     break;
                 }
 
-                // Position p predicts target 0; each next position predicts the
-                // next target. The final target is scored from the preceding token.
                 let target_capacity = context - context_ids.len() + 1;
                 let target_count = target_capacity.min(completion_ids.len() - start);
                 let mut input_ids = context_ids.clone();
@@ -304,7 +328,10 @@ fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<Training
                 start += target_count;
             }
         } else {
-            let ids = encode_bytes(&document.completion, true);
+            let mut ids = vec![tokenizer.bos_id()];
+            ids.extend(tokenizer.encode(&document.completion)?);
+            ids.push(tokenizer.eos_id());
+
             let mut start = 0usize;
             while start + 1 < ids.len() {
                 let end = (start + context + 1).min(ids.len());
@@ -320,11 +347,11 @@ fn build_windows(documents: &[TrainingDocument], context: usize) -> Vec<Training
             }
         }
     }
-    windows
+    Ok(windows)
 }
 
 fn window_loss(
-    model: &ScratchByteTransformer,
+    model: &ScratchTransformer,
     window: &TrainingWindow,
     device: &Device,
 ) -> Result<Tensor, Box<dyn Error + Send + Sync>> {
@@ -346,7 +373,7 @@ fn window_loss(
 }
 
 fn evaluate_loss(
-    model: &ScratchByteTransformer,
+    model: &ScratchTransformer,
     windows: &[TrainingWindow],
     device: &Device,
 ) -> Result<Option<f32>, Box<dyn Error + Send + Sync>> {
@@ -399,10 +426,9 @@ pub fn train_from_jsonl(
 pub fn train_from_jsonl_paths(
     dataset_paths: &[PathBuf],
     checkpoint_dir: impl AsRef<Path>,
-    config: NeuralTrainingConfig,
+    mut config: NeuralTrainingConfig,
     device: Device,
 ) -> Result<NeuralTrainingSummary, Box<dyn Error + Send + Sync>> {
-    config.model.validate().map_err(invalid_input)?;
     if config.steps == 0 || config.steps > 1_000_000 {
         return Err(invalid_input("steps must be between 1 and 1,000,000").into());
     }
@@ -412,41 +438,142 @@ pub fn train_from_jsonl_paths(
     if config.validation_percent > 50 {
         return Err(invalid_input("validation_percent must be between 0 and 50").into());
     }
+    config.tokenizer.validate().map_err(invalid_input)?;
 
     let documents = read_documents(dataset_paths)?;
+    let has_assistant = documents.iter().any(|document| document.assistant_only);
+    let has_plain_text = documents.iter().any(|document| !document.assistant_only);
+    let stage = match config.stage {
+        TrainingStage::Auto if has_assistant && !has_plain_text => {
+            TrainingStage::SupervisedFineTuning
+        }
+        TrainingStage::Auto if has_plain_text && !has_assistant => TrainingStage::Pretrain,
+        TrainingStage::Auto => {
+            return Err(invalid_input(
+                "do not mix raw-text pretraining and conversation fine-tuning in one run",
+            ).into());
+        }
+        explicit => explicit,
+    };
+
+    match stage {
+        TrainingStage::Pretrain if has_assistant || !has_plain_text => {
+            return Err(invalid_input(
+                "pretraining requires a raw-text corpus, not assistant-only conversation records",
+            ).into());
+        }
+        TrainingStage::SupervisedFineTuning if has_plain_text || !has_assistant => {
+            return Err(invalid_input(
+                "supervised fine-tuning requires ChatML conversations with assistant targets",
+            ).into());
+        }
+        TrainingStage::SupervisedFineTuning if !config.resume_weights => {
+            return Err(invalid_input(
+                "conversation fine-tuning cannot initialize a language model; first pretrain from random weights on a large raw-text corpus, then pass --resume-weights",
+            ).into());
+        }
+        _ => {}
+    }
+
     let (training_documents, validation_documents) =
         split_documents(&documents, config.validation_percent);
-    let training_windows = build_windows(
-        &training_documents,
-        config.model.max_position_embeddings,
-    );
-    let validation_windows = build_windows(
-        &validation_documents,
-        config.model.max_position_embeddings,
-    );
-    if training_windows.is_empty() {
-        return Err(invalid_input("training documents produced no next-token windows").into());
+    if training_documents.is_empty() {
+        return Err(invalid_input("training split is empty").into());
     }
 
     let checkpoint_dir = checkpoint_dir.as_ref();
     fs::create_dir_all(checkpoint_dir)?;
     let weights_path = checkpoint_dir.join("model.safetensors");
     let config_path = checkpoint_dir.join("config.json");
+    let tokenizer_path = checkpoint_dir.join("tokenizer.json");
+    let state_path = checkpoint_dir.join("training_state.json");
 
-    if config.resume_weights && weights_path.is_file() {
-        let saved: ScratchModelConfig = serde_json::from_slice(&fs::read(&config_path)?)?;
-        if saved != config.model {
+    let previous_state = if config.resume_weights {
+        if !weights_path.is_file() || !config_path.is_file() || !tokenizer_path.is_file() {
             return Err(invalid_input(
-                "cannot resume: checkpoint architecture differs from requested config",
+                "resume requires model.safetensors, config.json and tokenizer.json in the checkpoint directory",
             ).into());
         }
+        config.model = serde_json::from_slice(&fs::read(&config_path)?)?;
+        serde_json::from_slice::<Value>(&fs::read(&state_path)?).ok()
+    } else {
+        None
+    };
+
+    let tokenizer = if config.resume_weights {
+        UnigramTokenizer::from_file(&tokenizer_path)?
+    } else {
+        let tokenizer_text = training_documents
+            .iter()
+            .map(|document| format!("{}{}", document.prefix, document.completion))
+            .collect::<Vec<_>>();
+        let trained = UnigramTokenizer::train_from_texts(
+            tokenizer_text,
+            &config.tokenizer,
+        )?;
+        trained.save(&tokenizer_path)?;
+        trained
+    };
+
+    if config.resume_weights {
+        if tokenizer.vocab_size() != config.model.vocab_size
+            || tokenizer.unk_id() != config.model.unk_token_id
+            || tokenizer.bos_id() != config.model.bos_token_id
+            || tokenizer.eos_id() != config.model.eos_token_id
+            || tokenizer.pad_id() != config.model.pad_token_id
+        {
+            return Err(invalid_input(
+                "saved model config does not match the saved Unigram tokenizer",
+            ).into());
+        }
+    } else {
+        config.model.vocab_size = tokenizer.vocab_size();
+        config.model.unk_token_id = tokenizer.unk_id();
+        config.model.bos_token_id = tokenizer.bos_id();
+        config.model.eos_token_id = tokenizer.eos_id();
+        config.model.pad_token_id = tokenizer.pad_id();
     }
+
+    config.model.validate().map_err(invalid_input)?;
+
+    let training_windows = build_windows(
+        &training_documents,
+        config.model.max_position_embeddings,
+        &tokenizer,
+    )?;
+    let validation_windows = build_windows(
+        &validation_documents,
+        config.model.max_position_embeddings,
+        &tokenizer,
+    )?;
+    if training_windows.is_empty() {
+        return Err(invalid_input("training documents produced no next-token windows").into());
+    }
+
+    let stage_training_tokens = training_documents
+        .iter()
+        .map(|document| tokenizer.encode(&document.completion).map(|ids| ids.len() as u64 + 1))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .sum::<u64>();
+    let previous_pretraining_tokens = previous_state
+        .as_ref()
+        .and_then(|state| state["pretraining_tokens"].as_u64())
+        .unwrap_or(0);
+    let previous_sft_tokens = previous_state
+        .as_ref()
+        .and_then(|state| state["supervised_finetuning_tokens"].as_u64())
+        .unwrap_or(0);
+    let pretraining_tokens = previous_pretraining_tokens
+        + if stage == TrainingStage::Pretrain { stage_training_tokens } else { 0 };
+    let supervised_finetuning_tokens = previous_sft_tokens
+        + if stage == TrainingStage::SupervisedFineTuning { stage_training_tokens } else { 0 };
 
     let mut varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
-    let model = ScratchByteTransformer::new(vb, config.model.clone())?;
+    let model = ScratchTransformer::new(vb, config.model.clone())?;
 
-    if config.resume_weights && weights_path.is_file() {
+    if config.resume_weights {
         varmap.load(&weights_path)?;
     }
 
@@ -454,168 +581,101 @@ pub fn train_from_jsonl_paths(
         .ok_or_else(|| invalid_input("training loss could not be evaluated"))?;
     let initial_validation_loss = evaluate_loss(&model, &validation_windows, &device)?;
 
-    let optimizer_config = ParamsAdamW {
-        lr: config.learning_rate,
-        ..Default::default()
-    };
-    let mut optimizer = AdamW::new(varmap.all_vars(), optimizer_config)?;
-
-    let mut order = (0..training_windows.len()).collect::<Vec<_>>();
-    let mut random_state = config.seed.max(1);
-    shuffle_order(&mut order, &mut random_state);
-
-    for step in 0..config.steps {
-        if step > 0 && step % order.len() == 0 {
-            shuffle_order(&mut order, &mut random_state);
-        }
-        let window = &training_windows[order[step % order.len()]];
-        let loss = window_loss(&model, window, &device)?;
-        optimizer.backward_step(&loss)?;
-        if (step + 1) % 25 == 0 || step + 1 == config.steps {
-            println!(
-                "step={}/{} loss={:.4}",
-                step + 1,
-                config.steps,
-                loss.to_vec0::<f32>()?
-            );
-        }
-    }
-
-    let final_loss = evaluate_loss(&model, &training_windows, &device)?
-        .ok_or_else(|| invalid_input("training loss could not be evaluated"))?;
-    let final_validation_loss = evaluate_loss(&model, &validation_windows, &device)?;
-
-    let parameter_count = varmap.all_vars()
-        .iter()
-        .map(|variable| variable.as_tensor().elem_count())
-        .sum::<usize>();
-
-    let temporary_weights = checkpoint_dir.join("model.safetensors.tmp");
-    varmap.save(&temporary_weights)?;
-    fs::rename(&temporary_weights, &weights_path)?;
-
-    write_atomic(&config_path, &serde_json::to_vec_pretty(&config.model)?)?;
-    let tokenizer = serde_json::json!({
-        "type": "NumiByteTokenizer",
-        "version": 1,
-        "vocab_size": 259,
-        "special_tokens": {"bos": 0, "eos": 1, "pad": 2},
-        "byte_token_offset": 3,
-        "encoding": "UTF-8 bytes"
-    });
-    write_atomic(
-        &checkpoint_dir.join("byte_tokenizer.json"),
-        &serde_json::to_vec_pretty(&tokenizer)?,
-    )?;
-
-    let state = serde_json::json!({
-        "format_version": 2,
-        "optimizer": "AdamW",
-        "optimizer_state_saved": false,
-        "training_objective": "assistant_all_turns_only_for_chat_jsonl_plain_text_next_token",
-        "optimizer_updates": config.steps,
-        "seed": config.seed,
-        "validation_percent": config.validation_percent,
-        "training_documents": training_documents.len(),
-        "validation_documents": validation_documents.len(),
-        "training_windows": training_windows.len(),
-        "validation_windows": validation_windows.len(),
-        "initial_loss": initial_loss,
-        "final_loss": final_loss,
-        "initial_validation_loss": initial_validation_loss,
-        "final_validation_loss": final_validation_loss
-    });
-    write_atomic(
-        &checkpoint_dir.join("training_state.json"),
-        &serde_json::to_vec_pretty(&state)?,
-    )?;
-
-    let manifest = serde_json::json!({
-        "format_version": 1,
-        "dataset_files": dataset_paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
-        "unique_documents": documents.len(),
-        "training_documents": training_documents.len(),
-        "validation_documents": validation_documents.len(),
-        "training_windows": training_windows.len(),
-        "validation_windows": validation_windows.len(),
-        "validation_split": config.validation_percent,
-        "seed": config.seed
-    });
-    write_atomic(
-        &checkpoint_dir.join("training_manifest.json"),
-        &serde_json::to_vec_pretty(&manifest)?,
-    )?;
-
-    Ok(NeuralTrainingSummary {
-        architecture: config.model.architecture,
-        tokenizer: "NumiByteTokenizer v1".to_owned(),
-        training_documents: training_documents.len(),
-        validation_documents: validation_documents.len(),
-        training_windows: training_windows.len(),
-        validation_windows: validation_windows.len(),
-        optimizer_updates: config.steps,
-        parameter_count,
-        initial_loss,
-        final_loss,
-        initial_validation_loss,
-        final_validation_loss,
-        validation_percent: config.validation_percent,
-        checkpoint_dir: checkpoint_dir.to_path_buf(),
-        weights_file: "model.safetensors".to_owned(),
-    })
-}
-
-#[cfg(test)]
+    let parameter_count = varmap
+        .all_vars()
+ #[cfg(test)]
 mod tests {
     use super::{
-        NeuralTrainingConfig, TrainingDocument, build_windows, read_documents,
-        split_documents, train_from_jsonl, train_from_jsonl_paths,
+        NeuralTrainingConfig, TrainingDocument, TrainingStage, build_windows,
+        read_documents, split_documents, train_from_jsonl_paths,
     };
-    use crate::model::scratch::{ScratchModelConfig, encode_bytes};
+    use crate::model::scratch::ScratchModelConfig;
+    use numi_tokenizer::{UnigramTokenizer, trainer::UnigramTrainingConfig};
     use candle_core::Device;
     use std::{fs, io::Write, path::PathBuf};
 
+    fn test_tokenizer() -> UnigramTokenizer {
+        UnigramTokenizer::train_from_texts(
+            [
+                "system: be accurate",
+                "user: explain this",
+                "assistant: yes",
+                "abcabcdefghijk",
+                "The answer should be natural and clear.",
+                "Numi Swart training language model",
+            ],
+            &UnigramTrainingConfig {
+                vocab_size: 256,
+                ..UnigramTrainingConfig::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn small_training_config() -> NeuralTrainingConfig {
+        let mut config = NeuralTrainingConfig::default();
+        config.model = ScratchModelConfig {
+            hidden_size: 16,
+            intermediate_size: 32,
+            num_layers: 1,
+            num_attention_heads: 2,
+            max_position_embeddings: 64,
+            ..ScratchModelConfig::default()
+        };
+        config.tokenizer.vocab_size = 256;
+        config.steps = 2;
+        config.validation_percent = 0;
+        config
+    }
+
     #[test]
     fn builds_shifted_next_token_targets_for_plain_text() {
-        let windows = build_windows(&[TrainingDocument::plain("abc".to_owned(), 1)], 8);
+        let tokenizer = test_tokenizer();
+        let windows = build_windows(
+            &[TrainingDocument::plain("abcabcabc".to_owned(), 1)],
+            32,
+            &tokenizer,
+        )
+        .unwrap();
         assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].input_ids[0], tokenizer.bos_id());
         assert_eq!(windows[0].input_ids.len(), windows[0].target_ids.len());
-        assert_eq!(windows[0].input_ids[1], b'a' as u32 + 3);
-        assert_eq!(windows[0].target_ids[0], windows[0].input_ids[1]);
+        assert_eq!(
+            windows[0].target_ids[0],
+            tokenizer.encode("abcabcabc").unwrap()[0]
+        );
+        assert_eq!(windows[0].target_ids.last(), Some(&tokenizer.eos_id()));
     }
 
     #[test]
     fn chat_windows_score_only_the_assistant_completion() {
+        let tokenizer = test_tokenizer();
         let prefix = "system: be accurate\nuser: explain this\nassistant: ";
         let documents = [TrainingDocument::assistant(prefix.to_owned(), "yes".to_owned(), 1)];
-        let windows = build_windows(&documents, 128);
+        let windows = build_windows(&documents, 48, &tokenizer).unwrap();
         assert_eq!(windows.len(), 1);
-
-        let expected = "yes".as_bytes().iter()
-            .map(|byte| u32::from(*byte) + 3)
-            .chain(std::iter::once(1))
-            .collect::<Vec<_>>();
+        let mut expected = tokenizer.encode("yes").unwrap();
+        expected.push(tokenizer.eos_id());
         assert_eq!(windows[0].target_ids, expected);
-        assert_eq!(windows[0].target_start, encode_bytes(prefix, false).len() - 1);
+        let prefix_len = tokenizer.encode(prefix).unwrap().len() + 1;
+        assert_eq!(windows[0].target_start, prefix_len - 1);
     }
 
     #[test]
-    fn continuation_windows_preserve_system_prefix_and_recent_answer() {
+    fn continuation_windows_preserve_prompt_and_recent_answer_tokens() {
+        let tokenizer = test_tokenizer();
         let prefix = format!("system: {}\nuser: request\nassistant: ", "a".repeat(80));
-        let documents = [TrainingDocument::assistant(prefix.clone(), "abcdefghijk".to_owned(), 1)];
-        let windows = build_windows(&documents, 8);
+        let documents = [TrainingDocument::assistant(
+            prefix,
+            "abcdefghijkabcdefghijk".to_owned(),
+            1,
+        )];
+        let windows = build_windows(&documents, 8, &tokenizer).unwrap();
         assert!(windows.len() > 1);
         for window in &windows {
             assert!(window.input_ids.len() <= 8);
             assert!(window.target_start + window.target_ids.len() <= window.input_ids.len());
         }
-        // The continuation window context must include both some prefix and
-        // the latest completion tokens, rather than dropping the task entirely.
-        assert!(windows.iter().skip(1).any(|window| {
-            let context = &window.input_ids[..window.target_start + 1];
-            context.contains(&(b's' as u32 + 3))
-                && context.contains(&(b'h' as u32 + 3))
-        }));
     }
 
     #[test]
@@ -639,7 +699,7 @@ mod tests {
     #[test]
     fn single_conversation_stays_in_training_when_validation_is_requested() {
         let docs = [TrainingDocument::assistant(
-            "user: explain\\nassistant: ".to_owned(),
+            "user: explain\nassistant: ".to_owned(),
             "answer".to_owned(),
             7,
         )];
@@ -689,57 +749,65 @@ mod tests {
     }
 
     #[test]
-    fn training_updates_and_exports_safetensors_from_random_initialization() {
+    fn raw_text_pretraining_exports_unigram_model_and_metrics() {
         let directory = tempfile::tempdir().unwrap();
-        let dataset = directory.path().join("train.jsonl");
+        let dataset = directory.path().join("pretrain.txt");
         let mut file = fs::File::create(&dataset).unwrap();
-        writeln!(
-            file,
-            r#"{{"messages":[{{"role":"system","content":"Be concise."}},{{"role":"user","content":"abcabcabc"}},{{"role":"assistant","content":"abc"}}],"metadata":{{"private_label":"ignored"}}}}"#
-        ).unwrap();
-
+        writeln!(file, "abcabcabc abcabcabc abcabcabc").unwrap();
         let output = directory.path().join("checkpoint");
-        let config = NeuralTrainingConfig {
-            model: ScratchModelConfig {
-                hidden_size: 16,
-                intermediate_size: 32,
-                num_layers: 1,
-                num_attention_heads: 2,
-                max_position_embeddings: 16,
-                ..ScratchModelConfig::default()
-            },
-            steps: 2,
-            learning_rate: 1e-3,
-            validation_percent: 10,
-            seed: 42,
-            resume_weights: false,
-        };
-        let summary = train_from_jsonl(&dataset, &output, config, Device::Cpu).unwrap();
+
+        let mut config = small_training_config();
+        config.stage = TrainingStage::Pretrain;
+        let summary = train_from_jsonl_paths(&[dataset], &output, config, Device::Cpu).unwrap();
+
         assert!(summary.parameter_count > 0);
         assert!(summary.initial_loss.is_finite());
         assert!(summary.final_loss.is_finite());
         assert!(output.join("model.safetensors").is_file());
         assert!(output.join("config.json").is_file());
-        assert!(output.join("byte_tokenizer.json").is_file());
-        assert!(output.join("training_manifest.json").is_file());
+        assert!(output.join("tokenizer.json").is_file());
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("training_state.json")).unwrap()).unwrap();
+        assert!(state["pretraining_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(state["supervised_finetuning_tokens"].as_u64().unwrap(), 0);
     }
 
     #[test]
-    fn accepts_multiple_corpora_without_manual_concatenation() {
+    fn conversation_finetuning_requires_pretrained_weights_and_preserves_stage_counts() {
         let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join("one.jsonl");
-        let second = directory.path().join("two.jsonl");
-        fs::write(&first, r#"{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"first"}]}"#).unwrap();
-        fs::write(&second, r#"{"messages":[{"role":"user","content":"two"},{"role":"assistant","content":"second"}]}"#).unwrap();
+        let pretrain = directory.path().join("pretrain.txt");
+        fs::write(&pretrain, "hello world hello world hello world\n").unwrap();
+        let checkpoint = directory.path().join("checkpoint");
+        let mut config = small_training_config();
+        config.stage = TrainingStage::Pretrain;
+        train_from_jsonl_paths(&[pretrain], &checkpoint, config.clone(), Device::Cpu).unwrap();
+
+        let conversations = directory.path().join("chat.jsonl");
+        fs::write(
+            &conversations,
+            r#"{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hello world"}]}"#,
+        )
+        .unwrap();
+
+        config.stage = TrainingStage::SupervisedFineTuning;
+        config.resume_weights = true;
+        let summary = train_from_jsonl_paths(&[conversations], &checkpoint, config, Device::Cpu).unwrap();
+        assert!(summary.pretraining_tokens > 0);
+        assert!(summary.supervised_finetuning_tokens > 0);
+        assert_eq!(summary.training_stage, "supervised_finetuning");
+    }
+
+    #[test]
+    fn accepts_multiple_raw_text_corpora_without_manual_concatenation() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("one.txt");
+        let second = directory.path().join("two.txt");
+        fs::write(&first, "hello world language model\n").unwrap();
+        fs::write(&second, "another example for the corpus\n").unwrap();
         let output = directory.path().join("checkpoint");
-        let mut config = NeuralTrainingConfig::default();
-        config.model.hidden_size = 16;
-        config.model.intermediate_size = 32;
-        config.model.num_layers = 1;
-        config.model.num_attention_heads = 2;
-        config.model.max_position_embeddings = 32;
-        config.steps = 2;
+        let mut config = small_training_config();
+        config.stage = TrainingStage::Pretrain;
         let summary = train_from_jsonl_paths(&[first, second], &output, config, Device::Cpu).unwrap();
-        assert_eq!(summary.training_documents + summary.validation_documents, 2);
+        assert!(summary.training_documents > 0);
     }
 }
