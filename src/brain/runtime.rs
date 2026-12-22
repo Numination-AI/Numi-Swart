@@ -1058,7 +1058,7 @@ fn select_prompt_evidence<'a>(
     }
 
     let mut selected = items.iter().enumerate()
-        .take(limit.min(8))
+.take(limit.min(4))
         .map(|(index, item)| (index, item))
         .collect::<Vec<_>>();
     let mut selected_ids = selected.iter()
