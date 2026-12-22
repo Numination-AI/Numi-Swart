@@ -810,36 +810,109 @@ impl BrainRuntime {
         Ok((action, Some((decision.candidate_id, decision.score))))
     }
 
+    fn build_budgeted_prompt<G: BrainGenerator>(
+        &self,
+        report: &BrainRunReport,
+        available_tools: Vec<ToolSpec>,
+        max_context_tokens: usize,
+        model: &G,
+    ) -> Result<String, String> {
+        let mut observed_tokens = 0;
+        for detail_level in 0..=3 {
+            let prompt = self.build_prompt(
+                report,
+                available_tools.clone(),
+                detail_level,
+            ).map_err(|error| error.to_string())?;
+            observed_tokens = model.count_tokens(&prompt)?;
+            if observed_tokens <= max_context_tokens {
+                return Ok(prompt);
+            }
+        }
+
+        Err(format!(
+            "Brain prompt needs {observed_tokens} tokens after compaction, exceeding the {max_context_tokens}-token context budget. Reduce task context or use a larger local context window."
+        ))
+    }
+
     fn build_prompt(
         &self,
         report: &BrainRunReport,
         available_tools: Vec<ToolSpec>,
+        detail_level: usize,
     ) -> Result<String, BrainError> {
-        let tools = available_tools.into_iter().map(|tool| json!({
-            "name": tool.name,
-            "description": tool.description,
+        let (tool_limit, evidence_limit, state_limit, failure_limit, evidence_chars, state_chars) =
+            match detail_level {
+                0 => (24, 24, 24, 12, 500, 1_000),
+                1 => (16, 16, 16, 8, 350, 700),
+                2 => (10, 10, 10, 6, 250, 500),
+                _ => (6, 6, 6, 4, 160, 320),
+            };
+
+        let tools = available_tools.into_iter().take(tool_limit).map(|tool| json!({
+            "name": truncate(&tool.name, 128),
+            "description": truncate(&tool.description, state_chars),
             "requires_confirmation": tool.requires_confirmation,
         })).collect::<Vec<_>>();
-        let evidence = select_prompt_evidence(report, 24)
+
+        let evidence = select_prompt_evidence(report, evidence_limit)
             .into_iter()
             .map(|item| json!({
                 "id": item.id,
-                "content": truncate(&item.content, 500),
+                "content": truncate(&item.content, evidence_chars),
                 "source": item.source,
                 "kind": item.kind,
             }))
             .collect::<Vec<_>>();
+
+        let hypotheses = report.beliefs.hypotheses.iter()
+            .take(state_limit)
+            .map(|item| json!({
+                "id": truncate(&item.id, 128),
+                "statement": truncate(&item.statement, state_chars),
+                "confidence": item.confidence,
+                "evidence_for": item.evidence_for.iter().take(8).collect::<Vec<_>>(),
+                "evidence_against": item.evidence_against.iter().take(8).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>();
+
+        let claims = report.claims.iter().rev()
+            .take(state_limit)
+            .map(|item| json!({
+                "id": truncate(&item.id, 128),
+                "statement": truncate(&item.statement, state_chars),
+                "kind": item.kind,
+                "confidence": item.confidence,
+                "evidence_for": item.evidence_for.iter().take(8).collect::<Vec<_>>(),
+                "evidence_against": item.evidence_against.iter().take(8).collect::<Vec<_>>(),
+                "horizon": item.horizon.as_deref().map(|value| truncate(value, 256)),
+            }))
+            .collect::<Vec<_>>();
+
+        let verification_failures = report.verification_failures.iter().rev()
+            .take(failure_limit)
+            .map(|item| truncate(item, state_chars))
+            .collect::<Vec<_>>();
+
         let payload = json!({
-            "immutable_task_contract": report.contract,
+            "immutable_task_contract": {
+                "objective": report.contract.objective,
+                "constraints": report.contract.constraints,
+                "acceptance_criteria": report.contract.acceptance_criteria,
+                "exclusions": report.contract.exclusions,
+                "context_note": "Supplied context is available as source-labelled evidence."
+            },
             "current_state": {
                 "cycle": report.cycles + 1,
-                "intent_summary": report.intent_summary,
-                "subgoals": report.subgoals,
-                "hypotheses": report.beliefs.hypotheses,
-                "unknowns": report.beliefs.unknowns,
-                "epistemic_claims": report.claims,
+                "intent_summary": truncate(&report.intent_summary, 500),
+                "subgoals": report.subgoals.iter().take(state_limit)
+                    .map(|item| truncate(item, state_chars)).collect::<Vec<_>>(),
+                "hypotheses": hypotheses,
+                "unknowns": report.beliefs.unknowns.iter().take(state_limit)
+                    .map(|item| truncate(item, state_chars)).collect::<Vec<_>>(),
+                "epistemic_claims": claims,
                 "evidence": evidence,
-                "verification_failures": report.verification_failures,
+                "verification_failures": verification_failures,
             },
             "allowed_tools": tools,
             "required_response_shape": {
@@ -882,7 +955,7 @@ impl BrainRuntime {
                     "reason": "required for request_scope_approval",
                     "proposed_change": "required for request_scope_approval",
                     "answer": "required for final",
-                    "evidence_ids": ["known evidence IDs for final"]
+                    "evidence_ids": ["known evidence IDs; required when state contains evidence"]
                 }
             }
         });
@@ -985,7 +1058,7 @@ fn select_prompt_evidence<'a>(
     }
 
     let mut selected = items.iter().enumerate()
-        .take(limit.min(4))
+        .take(limit.min(8))
         .map(|(index, item)| (index, item))
         .collect::<Vec<_>>();
     let mut selected_ids = selected.iter()
