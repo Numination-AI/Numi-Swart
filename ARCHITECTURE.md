@@ -2,37 +2,34 @@
 
 ## Product identity
 
-Numi-Swart is a native Rust model project, not an API wrapper. The target is a decoder-only Transformer with its own Unigram tokenizer, Rust training pipeline, weights, inference runtime, hybrid memory, reasoning controller, and optional tools.
+Numi-Swart is a native Rust model project. The target is a locally executable
+decoder-only Transformer with a native Unigram tokenizer, local Candle
+inference, SQLite memory, a structured reasoning controller, perception
+adapters, and explicitly authorized tools.
 
-Hugging Face is the initial model distribution and artifact provider. It is not a permanent inference dependency: the model must be loadable from local weights without calling a hosted inference API.
+Hugging Face may host model artifacts, but it is a distribution source only.
+Weights are placed in a local directory by the operator. Runtime inference
+does not call hosted inference APIs and does not download weights.
 
-## Language policy
+## Language and runtime policy
 
-- All executable source, tests, examples, build logic, and runtime tooling in this repository must be Rust.
-- No Python runtime, Python packages, Python scripts, Python test harnesses, or Python build dependencies are accepted.
-- JSON remains the configuration and data format; Markdown remains documentation.
-- Model weights and tokenizer artifacts are data, not executable Python components.
-- Do not disguise Python files as Rust with Linguist overrides. Remove or port real Python source instead.
+- Executable source, tests, examples, and build logic are Rust.
+- JSON is used for configuration and structured data; Markdown is used for docs.
+- Model weights and tokenizer files are data.
+- No API key, model-provider credential, or hosted-inference fallback is needed.
+- Model loading is offline and local. Any future download utility must remain an
+  explicit separate command, never an implicit inference fallback.
 
-## Chosen decisions
-
-- Language: Rust, edition 2024.
-- Neural architecture: decoder-only Transformer.
-- Initial neural engine: Candle, behind the optional `candle-engine` feature.
-- Tokenization: Unigram; runtime loads Hugging Face tokenizer JSON.
-- Model source: local checkpoint directories only; no hosted inference providers or runtime downloads.
-- Memory: SQLite persistence with lexical scoring plus optional cosine similarity over supplied embeddings.
-- API: Axum on Tokio; streaming will be connected when generation exists.
-- Configuration: JSON files with environment overrides for host, port, and config path.
-- Perception: local PNG/JPEG/WebP pixel analysis and a registry for in-process local model backends across image, screen, audio, video, and document modalities. No remote inference adapter or runtime model downloader is included.
-- Reasoning: task-contract preservation, evidence-backed hypotheses, alternative action ranking, bounded tool use, approval gates, independent verification, and verified episodic lessons.
-
-## Workspace boundaries
+## Workspace
 
     Numi-Swart/
     ├── Cargo.toml
     ├── config/
-    ├── assets/
+    ├── assets/models/
+    ├── crates/
+    │   ├── numi-memory/
+    │   └── numi-tokenizer/
+    ├── docs/
     ├── src/
     │   ├── api/
     │   ├── brain/
@@ -40,143 +37,170 @@ Hugging Face is the initial model distribution and artifact provider. It is not 
     │   ├── core/
     │   ├── model/
     │   ├── perception/
-    │   ├── providers/
     │   ├── tools/
     │   └── training/
-    ├── crates/
-    │   ├── numi-memory/
-    │   └── numi-tokenizer/
     └── tests/
 
-- `numi-tokenizer`: validates, loads, encodes, and decodes Unigram tokenizer files. The Rust training configuration exists, but the actual Unigram training loop is still pending.
-- `numi-memory`: SQLite storage, CRUD, lexical ranking, embedding persistence, cosine similarity, and hybrid ranking.
-- `src/model`: Transformer configuration, weight manifest, and generation-backend contract. A complete Candle decoder and weight loader are still pending.
-- `src/providers`: removed; model checkpoints are resolved only from local directories.
-- `src/brain`: structured reasoning runtime, intent contract, beliefs, action ranking, tool authorization, bounded execution, verification, and memory adapter. `run_with_evidence` accepts trusted, source-labelled observations without misclassifying them as user text.
-- `src/perception`: local image decoding, measured pixel statistics, typed inputs, short-lived session context, Brain evidence handoff, and a registry that accepts locally loaded modality models. No camera or microphone is activated automatically.
-- `src/core`: conversation context and orchestration boundary.
-- `src/api`: health and model metadata endpoints plus an image-perception endpoint. Generation and SSE routes must not report success until a decoder backend is loaded.
-- `src/training`: Rust-native training environments and data-generation components.
+### Core components
 
-## Runtime dependencies
+- `numi-tokenizer`: loads, validates, encodes, and decodes Unigram tokenizer
+  JSON. The Rust trainer configuration exists; a complete, production-ready
+  tokenizer training pipeline is still a separate task.
+- `numi-memory`: SQLite storage, CRUD, lexical ranking, optional embedding
+  persistence, cosine similarity, and hybrid retrieval. It does not fabricate
+  embeddings; an embedding model must provide query and record vectors.
+- `src/model`: local generation contract and Candle LLaMA-compatible decoder.
+  It loads `config.json`, `tokenizer.json`, and Safetensors files from disk,
+  uses autoregressive generation with a per-request KV cache, and currently
+  uses greedy decoding. The supported architecture and file formats are
+  intentionally narrower than arbitrary Transformer checkpoints.
+- `src/brain`: bounded model-driven task reasoning, immutable task contracts,
+  evidence ledger, hypotheses, observations, predictions, plan construction,
+  action ranking, tool authorization, approval gates, retries after tool or
+  verification failures, and verified episodic lessons.
+- `src/perception`: local PNG/JPEG/WebP decoding, measured pixel statistics,
+  typed multimodal inputs, short-lived sessions, evidence handoff to Brain, and
+  a registry for locally loaded modality backends. Pixel statistics do not
+  imply semantic object recognition.
+- `src/tools`: tool specifications and the boundary used by Brain's
+  `ToolExecutor`; concrete tool adapters must still implement authorization
+  and execution.
+- `src/core`: minimal message and conversation-context primitives.
+- `src/api`: Axum health, model metadata, and local image-perception routes.
+  Brain/chat endpoints and SSE streaming are not yet exposed by this API.
+- `src/training`: Rust-native training environment components. This is not
+  yet a complete end-to-end pretraining pipeline.
 
-| Crate | Purpose | Build policy |
-|---|---|---|
-| `serde`, `serde_json` | JSON configuration and serialization | Core |
-| `thiserror` | Typed errors | Core |
-| `tracing`, `tracing-subscriber` | Diagnostics | Core |
-| `axum`, `tokio` | HTTP API and async runtime | `api` feature |
-| `image` | Local PNG/JPEG/WebP decoding and pixel sampling | Core |
-| `base64` | Local image API payload decoding | `api` feature |
-| `tokenizers` | Unigram tokenizer runtime | Tokenizer crate |
-| `rusqlite` | SQLite local memory | Memory crate |
-| `uuid` | Memory identifiers | Memory crate |
-| `image` | Local PNG/JPEG/WebP decoding | Core |
-| `candle-core`, `candle-nn`, `candle-transformers` | Tensor and neural backend | `candle-engine` feature |
-| `safetensors` | Tensor weight format | `candle-engine` feature |
-| `tempfile` | Isolated tests | Development only |
+## Brain and Reasoning
 
-Candle is an optional local inference feature. Runtime inference and checkpoint loading do not use network access.
+Brain is a bounded controller around a local model generator, not a separate
+neural network or a claim of unrestricted autonomous intelligence. A
+`BrainGenerator` adapts the loaded decoder to structured JSON turns.
+`LocalBrainGenerator` connects the Unigram tokenizer to a
+`GenerationBackend`; `BrainRuntime` manages the loop.
 
-## Multimodal perception
+### Reasoning cycle
 
-Perception follows an input -> validation -> registered local model -> structured
-observation -> short-term session -> Brain evidence pipeline. Image pixel statistics
-remain available as a local fallback.
+1. Validate and freeze the `TaskContract`: objective, constraints, acceptance
+   criteria, exclusions, and supplied context.
+2. Load source-labelled context and optional perception evidence.
+3. Recall relevant episodic memories from SQLite. Retrieval is lexical by
+   default and becomes hybrid only when a caller supplies compatible embeddings.
+4. Ask the local decoder for concise structured state: intent summary,
+   subgoals, hypotheses, unknowns, observations/predictions, and a next action.
+5. Validate hypothesis provenance and epistemic claims against evidence IDs
+   already in the ledger. Unsupported claims and unknown references are rejected.
+6. Rank optional action alternatives using model-estimated value, cost, risk,
+   and evidence strength. Alternatives must cite known evidence.
+7. Execute only catalogued tools. Each executor must re-check scope, arguments,
+   and permissions. Confirmation-required actions pause for approval.
+8. Add tool results or failures to the evidence ledger and iterate within
+   explicit cycle, model-call, token, tool-call, and evidence budgets.
+9. Submit a final answer to an independent `CompletionVerifier`. If evidence
+   exists, a final answer must cite at least one known evidence ID. Failed
+   verification is returned to the next model turn for correction.
+10. Store a concise lesson only after the verifier accepts the task outcome.
+
+### Epistemic categories
+
+- **Observation**: a statement grounded in one or more cited evidence records.
+- **Hypothesis**: a possible explanation, kept separate from observed evidence;
+  it must cite at least one supporting evidence ID and may also cite evidence
+  against it.
+- **Prediction**: a forward-looking statement that cites supporting evidence
+  and states a time or event horizon.
+- **Unknown**: an explicit uncertainty retained in the belief state rather
+  than silently filled with an invented answer.
+
+Confidence values are model estimates, not calibrated probabilities. These
+checks establish traceable provenance and valid structure; they do not prove
+that a statement is semantically true. The external verifier remains necessary.
+Brain intentionally emits concise decision summaries and evidence references,
+not private chain-of-thought.
+
+### Guardrails and bounded resources
+
+The task contract is immutable during a run. Model text cannot directly invoke
+the shell or filesystem: it can only request a listed tool through
+`ToolExecutor`. Tool adapters must authorize every request and independently
+validate arguments. Tools marked as requiring confirmation are never executed
+until approval is obtained.
+
+The runtime bounds cycles, model calls, output tokens, context tokens, tool
+calls, evidence count, claim count, action payloads, and text lengths. Prompt
+evidence is selected using task relevance plus recency, while keeping initial
+context anchors. Tool observations are size-limited before entering memory.
+
+## Perception
+
+Perception follows an explicit input -> validation -> local backend ->
+structured observation -> short-lived session -> Brain evidence pipeline.
 
 - Inputs are supplied explicitly by an API caller or platform adapter. The
-  crate itself does not activate a camera, microphone, screen capture,
-  filesystem, or network connection.
-- Image perception is enabled in the standard JSON profiles. Audio, video,
-  screen capture, and document inputs remain disabled until concrete decoders
-  and model backends are implemented.
-- The local image analyzer decodes PNG, JPEG, and WebP, with payload, dimension,
-  allocation, and pixel budgets. It samples pixels at a bounded resolution.
-- Local visual metrics include source dimensions, average RGB/hex color, up to
-  six dominant quantized colors, relative luminance, luminance contrast, and a
-  4x4 spatial average-color grid. These values describe pixels, not detected
-  objects.
-- When HF_TOKEN is present, HybridImageBackend can send the image and caller's
-  visual question to a Hugging Face Inference Provider. The default is
-  Qwen/Qwen3-VL-8B-Instruct:parasail; NUMI_VISION_MODEL overrides it. Tokens are
-  read only from the process environment and must never be committed.
-- If remote visual inference is unavailable or fails, local pixel statistics
-  are still returned with an explicit warning. The fallback does not fabricate
-  object labels or OCR text.
-- Hosted image understanding returns structured object, action, scene,
-  text-region, UI, chart, table, and diagram observations with normalized
-  bounding boxes and spatial relations. Model confidence is an estimate, not
-  a calibrated probability.
-- Backend output is validated for unique observation IDs, valid coordinates,
-  bounded text, valid relation references, and valid time ranges.
-- PerceptionSession retains structured summaries, observations, and measured
-  palette information, never raw media bytes. Its context card has a fixed
-  character budget and its history has a fixed result count.
-- brain_adapter converts visual metrics, colors, observations, spatial
-  relations, and events to EvidenceKind::PerceptionObservation. BrainRuntime
-  can use those source-labelled observations in hypothesis generation and
-  verification.
+  crate does not activate a camera, microphone, screen capture, or filesystem.
+- The current local image analyzer decodes PNG, JPEG, and WebP and measures
+  dimensions, average RGB/hex color, dominant quantized colors, relative
+  luminance, contrast, and a 4x4 spatial color grid.
+- These measurements describe pixels only. Without a registered semantic
+  checkpoint, the system does not claim OCR, object detection, chart
+  interpretation, or scene understanding.
+- Audio, video, screen, and document backends are extension points; concrete
+  local decoders and trained neural backends remain pending.
+- PerceptionSession retains bounded summaries and observations, not raw media
+  bytes. `brain_adapter` converts accepted observations to source-labelled
+  `EvidenceKind::PerceptionObservation` records.
 
-### Public capability targets
+## Local inference
 
-The model targets are inspired by public descriptions, not reverse-engineered private weights or training recipes:
+The Candle backend currently supports LLaMA-compatible decoder checkpoints
+with Safetensors and a compatible Unigram tokenizer. It does not claim support
+for arbitrary architectures, BPE tokenizers, GGUF, or every quantized format.
+Generation is autoregressive, uses a request-scoped KV cache, and currently
+uses greedy sampling.
 
-- **GPT-6.3 Astra** is a reference for native audio, synchronized audio/video understanding, temporal reasoning, and selective inspection of relevant moments in a recording. See [OpenAI's announcement](https://openai.com/index/introducing-gpt-6-3-astra/) and [model documentation](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
-- **Claude Opus 5.6** and **Opus 5.5** are comparison references for visual grounding, spatial awareness, dense charts/documents, diagrams, and 3D/visual reasoning. Their documented vision interface accepts text and images and returns text; it is not a continuous native audio/video transport. See [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview), [Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview), and [Anthropic's release notes](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6).
-- The public **Google Project Astra** work is a separate reference for natural real-time dialogue, context-aware interaction, visual grounding, tool use, and multimodal memory: [Google DeepMind](https://deepmind.google/models/project-astra/).
+A local model directory must contain:
 
-These proprietary models are capability references only. Numi-Swart does not call Astra, Opus, Qwen-hosted services, or any remote inference endpoint. Its runtime accepts local checkpoint implementations and never downloads weights automatically. Full local OCR, object detection, audio transcription, video decoding, and multimodal neural encoders remain separate implementation tasks. See assets/models/FRONTIER_TARGETS.md.
+- `config.json`
+- `tokenizer.json` containing a compatible Unigram model
+- `model.safetensors`, or Safetensors shards plus
+  `model.safetensors.index.json`
 
-## Memory design
-
-Each record stores an ID, content, category, timestamps, and an optional embedding vector. Retrieval combines lexical term overlap with cosine similarity when both query and stored embeddings have compatible dimensions. Embeddings are not fabricated by the memory crate: an embedding component must provide them. SQLite remains the source of truth; a dedicated vector index can be added if scanning becomes expensive.
-
-## Storage policy
-
-- Source code and small configuration files: this repository.
-- Tokenizer metadata/vocabulary: repository when reasonably sized.
-- Large model weights: Hugging Face storage or an external synced directory such as OneDrive.
-- Local memory: SQLite under `data/`.
-- Tokens and credentials: environment variables only; never commit them.
-- Large binary weight formats are excluded from Git.
-
-OneDrive is a storage/synchronization target, not a compute backend. A synced directory can be selected with `model.weights_dir`.
+Use `NUMI_MODEL_DIR` or the configured local model directory. See
+[docs/LOCAL_INFERENCE.md](docs/LOCAL_INFERENCE.md). No remote model download
+or inference fallback is present.
 
 ## API currently implemented
 
-- GET /health reports that the HTTP process is alive; model_loaded remains
-  false until a language-model backend is loaded.
-- GET /v1/models reports configured model metadata and loaded=false.
-- POST /v1/perception/image accepts a MIME type, base64-encoded image bytes,
-  and an optional visual question. It returns measured pixel statistics and
-  semantic observations when HF_TOKEN and a compatible provider are configured.
-  PNG, JPEG, and WebP are supported.
+- `GET /health`: process health; it does not claim a language model is loaded.
+- `GET /v1/models`: configured model metadata and its loaded state.
+- `POST /v1/perception/image`: local image payload validation and pixel
+  analysis; semantic analysis requires an explicitly registered local model.
 
-Chat completion, generation, and SSE streaming are intentionally not exposed
-yet. Adding those routes before a real text-generation backend exists would
-create a fake API contract.
+Brain is a Rust library runtime at this stage. It is not yet wired to an HTTP
+chat endpoint, persistent cross-request session API, or SSE stream.
 
-## Migration status
+## Important remaining work
 
-The main branch contains Rust source, Rust tests, Rust examples, and Cargo manifests. No Python source or Python package manifest is part of the current workspace. Historical commits may still contain the earlier implementation, but the active branch is Rust-only.
+1. Load and evaluate real local checkpoints for the target device and context
+   sizes; add sampling strategies and validate tokenizer/model compatibility.
+2. Provide an embedding model and integrate query embeddings into hybrid memory.
+3. Supply a concrete independent verifier and benchmark reasoning quality,
+   calibration, evidence precision, and correction rates on reproducible tasks.
+4. Implement secure local tool adapters and end-to-end repository indexing,
+   editing, testing, and review.
+5. Add bounded chat sessions, token streaming, request authentication, rate
+   limits, and resource controls to the API.
+6. Implement actual local OCR, object detection, chart/document understanding,
+   and dedicated audio/video model backends.
+7. Complete the Unigram training and model-training/evaluation pipelines.
 
-## Implementation order
+## Rust checks
 
-1. Complete the native Rust Unigram training loop and add round-trip, determinism, Unicode, and serialization tests.
-2. Complete memory retrieval integration with an actual embedding provider and corruption-handling tests.
-3. Freeze model configuration and the tokenizer/weight manifest.
-4. Implement Candle model loading and local autoregressive inference.
-5. Add Hugging Face downloads, cache, integrity checks, and offline local loading.
-6. Connect the Brain runtime to the loaded decoder, memory embeddings, and concrete authorized tool implementations.
-7. Add chat and SSE API routes backed by real inference.
-8. Add resource benchmarks and training/evaluation datasets; expand video/audio perception with dedicated backends.
-
-## Rust-only checks
-
-Before merging changes, inspect tracked files for Python source and manifests, then run:
+Run these in a Rust toolchain environment:
 
     cargo fmt --all -- --check
-    cargo test --workspace
+    cargo check --workspace --all-targets --all-features
+    cargo test --workspace --all-targets --all-features
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-These checks must run in a Rust toolchain environment. Do not add a Python fallback to make a build pass.
+These checks must not be replaced by a Python fallback.
