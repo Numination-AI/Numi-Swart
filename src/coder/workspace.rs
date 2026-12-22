@@ -2,7 +2,7 @@
 //! This is a static index, not a replacement for rust-analyzer or Cargo metadata.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
 };
@@ -215,7 +215,10 @@ fn is_indexable(path: &Path) -> bool {
     let name = path.file_name().and_then(|value| value.to_str())
         .unwrap_or_default().to_ascii_lowercase();
     let template_env = name == ".env.example" || name == ".env.template";
-    if (name == ".env" || (name.starts_with(".env.") && !template_env))
+    if template_env {
+        return true;
+    }
+    if name == ".env" || name.starts_with(".env.")
         || name.contains("secret")
         || name.contains("credential")
         || name.ends_with(".pem")
