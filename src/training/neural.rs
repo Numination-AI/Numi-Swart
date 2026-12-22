@@ -583,7 +583,114 @@ pub fn train_from_jsonl_paths(
 
     let parameter_count = varmap
         .all_vars()
- #[cfg(test)]
+        .iter()
+        .map(|variable| variable.as_tensor().elem_count())
+        .sum::<usize>();
+
+    let optimizer_config = ParamsAdamW {
+        lr: config.learning_rate,
+        ..Default::default()
+    };
+    let mut optimizer = AdamW::new(varmap.all_vars(), optimizer_config)?;
+
+    let mut order = (0..training_windows.len()).collect::<Vec<_>>();
+    let mut random_state = config.seed.max(1);
+    shuffle_order(&mut order, &mut random_state);
+
+    for step in 0..config.steps {
+        if step > 0 && step % order.len() == 0 {
+            shuffle_order(&mut order, &mut random_state);
+        }
+        let window = &training_windows[order[step % order.len()]];
+        let loss = window_loss(&model, window, &device)?;
+        optimizer.backward_step(&loss)?;
+        if (step + 1) % 25 == 0 || step + 1 == config.steps {
+            println!(
+                "stage={} step={}/{} loss={:.4}",
+                stage.as_str(),
+                step + 1,
+                config.steps,
+                loss.to_vec0::<f32>()?
+            );
+        }
+    }
+
+    let final_loss = evaluate_loss(&model, &training_windows, &device)?
+        .ok_or_else(|| invalid_input("training loss could not be evaluated"))?;
+    let final_validation_loss = evaluate_loss(&model, &validation_windows, &device)?;
+
+    let temporary_weights = checkpoint_dir.join("model.safetensors.tmp");
+    varmap.save(&temporary_weights)?;
+    fs::rename(&temporary_weights, &weights_path)?;
+    write_atomic(&config_path, &serde_json::to_vec_pretty(&config.model)?)?;
+
+    let state = serde_json::json!({
+        "format_version": 3,
+        "optimizer": "AdamW",
+        "optimizer_state_saved": false,
+        "training_stage": stage.as_str(),
+        "optimizer_updates_this_stage": config.steps,
+        "seed": config.seed,
+        "validation_percent": config.validation_percent,
+        "training_documents": training_documents.len(),
+        "validation_documents": validation_documents.len(),
+        "training_windows": training_windows.len(),
+        "validation_windows": validation_windows.len(),
+        "parameter_count": parameter_count,
+        "stage_training_tokens": stage_training_tokens,
+        "pretraining_tokens": pretraining_tokens,
+        "supervised_finetuning_tokens": supervised_finetuning_tokens,
+        "initial_loss": initial_loss,
+        "final_loss": final_loss,
+        "initial_validation_loss": initial_validation_loss,
+        "final_validation_loss": final_validation_loss
+    });
+    write_atomic(&state_path, &serde_json::to_vec_pretty(&state)?)?;
+
+    let manifest = serde_json::json!({
+        "format_version": 2,
+        "training_stage": stage.as_str(),
+        "dataset_files": dataset_paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+        "unique_documents": documents.len(),
+        "training_documents": training_documents.len(),
+        "validation_documents": validation_documents.len(),
+        "training_windows": training_windows.len(),
+        "validation_windows": validation_windows.len(),
+        "stage_training_tokens": stage_training_tokens,
+        "pretraining_tokens": pretraining_tokens,
+        "supervised_finetuning_tokens": supervised_finetuning_tokens,
+        "validation_split": config.validation_percent,
+        "seed": config.seed
+    });
+    write_atomic(
+        &checkpoint_dir.join("training_manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
+
+    Ok(NeuralTrainingSummary {
+        architecture: config.model.architecture,
+        tokenizer: format!("Unigram {} tokens", tokenizer.vocab_size()),
+        training_stage: stage.as_str().to_owned(),
+        training_documents: training_documents.len(),
+        validation_documents: validation_documents.len(),
+        training_windows: training_windows.len(),
+        validation_windows: validation_windows.len(),
+        optimizer_updates: config.steps,
+        parameter_count,
+        stage_training_tokens,
+        pretraining_tokens,
+        supervised_finetuning_tokens,
+        initial_loss,
+        final_loss,
+        initial_validation_loss,
+        final_validation_loss,
+        validation_percent: config.validation_percent,
+        checkpoint_dir: checkpoint_dir.to_path_buf(),
+        weights_file: "model.safetensors".to_owned(),
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         NeuralTrainingConfig, TrainingDocument, TrainingStage, build_windows,
