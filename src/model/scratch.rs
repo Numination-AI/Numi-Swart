@@ -178,7 +178,7 @@ impl TransformerBlock {
         let up = self.up.forward(&normalized)?;
         let gated = (&gate * &up)?;
         let feed_forward = self.down.forward(&gated)?;
-        (&hidden + &feed_forward)
+        &hidden + &feed_forward
     }
 }
 
@@ -205,7 +205,7 @@ impl ScratchByteTransformer {
     pub fn new(vb: VarBuilder<'_>, config: ScratchModelConfig) -> candle_core::Result<Self> {
         config
             .validate()
-            .map_err(candle_core::Error::Msg)?;
+            .map_err(|message| candle_core::Error::Msg(message.to_owned()))?;
         let token_embeddings = embedding(
             config.vocab_size,
             config.hidden_size,
@@ -288,7 +288,7 @@ impl ScratchByteEngine {
             .validate()
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
 
-        let varmap = VarMap::new();
+        let mut varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
         let model = ScratchByteTransformer::new(vb, config)?;
         varmap.load(directory.join("model.safetensors"))?;
