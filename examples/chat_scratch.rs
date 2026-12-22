@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let engine = ScratchByteEngine::from_local_dir(model_dir, Device::Cpu)?;
     let prompt = format!(
-        "system: You are Numi-Swart, a precise programming assistant. Be honest about uncertainty and never claim to execute tools you did not run.\\nuser: {question}\\nassistant: "
+        "system: You are Numi-Swart, a precise programming assistant. Be honest about uncertainty and never claim to execute tools you did not run.\nuser: {question}\nassistant: "
     );
     let max_new_tokens = env::var("NUMI_MAX_NEW_TOKENS")
         .ok().map(|value| value.parse::<usize>()).transpose()?.unwrap_or(256);

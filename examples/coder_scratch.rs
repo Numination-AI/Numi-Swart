@@ -6,21 +6,56 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use numi_swart::{
         coder::{
             CargoValidationRunner, CoderBudget, CoderRequest, CoderRuntime,
-            LocalCoderEnvironment, ValidationCommand,
+            IndexLimits, LocalCoderEnvironment, ValidationCommand,
         },
         model::scratch::ScratchByteEngine,
-        coder::IndexLimits,
     };
 
-    let mut args = env::args().skip(1);
-    let model_dir = args.next().map(PathBuf::from)
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let model_dir = args.first().map(PathBuf::from)
         .or_else(|| env::var("NUMI_MODEL_DIR").ok().map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("/content/numi-swart-skills"));
-    let workspace = args.next().map(PathBuf::from)
+    let workspace = args.get(1).map(PathBuf::from)
         .unwrap_or(env::current_dir()?);
-    let objective = args.collect::<Vec<_>>().join(" ");
+
+    let mut allowed_paths = Vec::new();
+    let mut approved_validations = Vec::new();
+    let mut objective_parts = Vec::new();
+    let mut index = 2usize;
+
+    while index < args.len() {
+        match args[index].as_str() {
+            "--allow-path" => {
+                index += 1;
+                let path = args.get(index).ok_or("--allow-path requires a relative path")?;
+                allowed_paths.push(path.clone());
+            }
+            "--approve" => {
+                index += 1;
+                let value = args.get(index).ok_or("--approve requires a validation name")?;
+                let command = match value.as_str() {
+                    "cargo_fmt_check" => ValidationCommand::CargoFmtCheck,
+                    "cargo_check" => ValidationCommand::CargoCheck,
+                    "cargo_test" => ValidationCommand::CargoTest,
+                    "cargo_clippy" => ValidationCommand::CargoClippy,
+                    _ => return Err(format!("unsupported validation: {value}").into()),
+                };
+                approved_validations.push(command);
+            }
+            value => objective_parts.push(value.to_owned()),
+        }
+        index += 1;
+    }
+
+    let objective = objective_parts.join(" ");
     if objective.trim().is_empty() {
-        return Err("usage: coder_scratch <checkpoint_dir> <workspace_dir> <programming task>".into());
+        return Err(
+            "usage: coder_scratch <checkpoint_dir> <workspace_dir> --allow-path src [--approve cargo_test] <task>"
+                .into(),
+        );
+    }
+    if allowed_paths.is_empty() {
+        return Err("provide at least one --allow-path to confine Coder file access and patches".into());
     }
 
     let engine = ScratchByteEngine::from_local_dir(&model_dir, Device::Cpu)?;
@@ -28,9 +63,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let request = CoderRequest {
         objective,
         acceptance_criteria: Vec::new(),
-        allowed_paths: Vec::new(),
-        approved_validations: Vec::new(),
+        allowed_paths,
+        approved_validations,
     };
+
     let mut budget = CoderBudget::default();
     budget.max_context_tokens = engine.context_length().saturating_sub(1);
     budget.max_tokens_per_call = 192;

@@ -330,6 +330,14 @@ impl ScratchByteEngine {
         let limit = max_new_tokens.min(1024);
 
         for _ in 0..limit {
+            if context.len() > self.context_length() {
+                let head = (self.context_length() / 4).max(1);
+                let tail = self.context_length() - head;
+                let tail_start = context.len() - tail;
+                let mut compacted = context[..head].to_vec();
+                compacted.extend_from_slice(&context[tail_start..]);
+                context = compacted;
+            }
             let input = Tensor::from_vec(
                 context.clone(),
                 (1, context.len()),

@@ -26,12 +26,7 @@ Desde la raíz del repositorio:
 El comando anterior usa los tres corpus por defecto. Para elegir datasets manualmente:
 
 ```bash
-cargo run --release --features candle-engine --example train_from_scratch -- \\
-  --dataset assets/training/swart_coder_seed.jsonl \\
-  --dataset assets/training/swart_interaction_seed.jsonl \\
-  --dataset assets/training/swart_capabilities_seed.jsonl \\
-  --output /content/numi-swart-skills \\
-  --steps 1000 --context 1024 --hidden 128 --intermediate 512 --layers 4 --heads 4
+cargo run --release --features candle-engine --example train_from_scratch -- --dataset assets/training/swart_coder_seed.jsonl --dataset assets/training/swart_interaction_seed.jsonl --dataset assets/training/swart_capabilities_seed.jsonl --output /content/numi-swart-skills --steps 250 --context 512
 ```
 
 ## Variables y opciones
@@ -70,10 +65,10 @@ cargo run --release --features candle-engine --example chat_scratch -- /content/
 Usar el runtime Coder sobre un workspace local:
 
 ```bash
-cargo run --release --features candle-engine --example coder_scratch -- /content/numi-swart-skills ./mi-proyecto "Revisa los errores del proyecto"
+cargo run --release --features candle-engine --example coder_scratch -- /content/numi-swart-skills ./mi-proyecto --allow-path src "Revisa los errores del proyecto"
 ```
 
-El ejemplo Coder usa límites pequeños para adaptarse al contexto del prototipo y no autoriza validaciones Cargo automáticamente. Para que el runtime ejecute una validación, debe añadirse la aprobación explícita en la integración que construya `CoderRequest`.
+El ejemplo Coder exige al menos un `--allow-path` para confinar lectura y parches. Las validaciones Cargo no se autorizan automáticamente; añade, por ejemplo, `--approve cargo_test` para aprobar exactamente ese perfil. El contexto se limita al tamaño del checkpoint scratch.
 
 ## Evaluación
 
