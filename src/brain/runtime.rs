@@ -654,17 +654,26 @@ impl BrainRuntime {
                         .filter(|id| !known_ids.contains(id.as_str()))
                         .cloned()
                         .collect::<Vec<_>>();
-                    let mut verification = if unknown_refs.is_empty() {
+                    let duplicate_refs = evidence_ids.iter().collect::<HashSet<_>>().len()
+                        != evidence_ids.len();
+                    let missing_refs = !report.beliefs.evidence.is_empty() && evidence_ids.is_empty();
+                    let mut verification = if unknown_refs.is_empty() && !duplicate_refs && !missing_refs {
                         verifier.verify(&report.contract, &answer, &report.beliefs.evidence)
                     } else {
-                        Verification {
-                            passed: false,
-                            reasons: vec![format!(
+                        let mut reasons = Vec::new();
+                        if !unknown_refs.is_empty() {
+                            reasons.push(format!(
                                 "Final answer cited unknown evidence IDs: {}",
                                 unknown_refs.join(", ")
-                            )],
-                            evidence_ids: Vec::new(),
+                            ));
                         }
+                        if duplicate_refs {
+                            reasons.push("Final answer contains duplicate evidence IDs.".into());
+                        }
+                        if missing_refs {
+                            reasons.push("Final answer must cite evidence when the state contains evidence.".into());
+                        }
+                        Verification { passed: false, reasons, evidence_ids: Vec::new() }
                     };
                     let verifier_unknown_refs = verification.evidence_ids.iter()
                         .filter(|id| !known_ids.contains(id.as_str()))
@@ -904,22 +913,33 @@ fn validate_turn(turn: &BrainTurn) -> Result<(), String> {
 fn validate_action(action: &BrainAction) -> Result<(), String> {
     match action {
         BrainAction::CallTool { name, arguments, purpose } => {
-            if name.trim().is_empty() || purpose.trim().is_empty() || !arguments.is_object() {
-                return Err("Tool actions require a name, purpose, and JSON object arguments.".into());
+            if name.trim().is_empty() || purpose.trim().is_empty() || !arguments.is_object()
+                || name.chars().count() > 128
+                || purpose.chars().count() > 2_000
+                || arguments.to_string().len() > 16_000
+            {
+                return Err("Tool action has an empty field or exceeds argument limits.".into());
             }
         }
-        BrainAction::AskUser { question } if question.trim().is_empty() => {
-            return Err("Ask-user actions require a non-empty question.".into());
+        BrainAction::AskUser { question } => {
+            if question.trim().is_empty() || question.chars().count() > 4_000 {
+                return Err("Ask-user action requires a question of at most 4,000 characters.".into());
+            }
         }
-        BrainAction::RequestScopeApproval { reason, proposed_change }
-            if reason.trim().is_empty() || proposed_change.trim().is_empty() =>
-        {
-            return Err("Scope-approval actions require a reason and proposed change.".into());
+        BrainAction::RequestScopeApproval { reason, proposed_change } => {
+            if reason.trim().is_empty() || proposed_change.trim().is_empty()
+                || reason.chars().count() > 2_000 || proposed_change.chars().count() > 2_000
+            {
+                return Err("Scope-approval action has empty or oversized fields.".into());
+            }
         }
-        BrainAction::Final { answer, .. } if answer.trim().is_empty() => {
-            return Err("Final actions require a non-empty answer.".into());
+        BrainAction::Final { answer, evidence_ids } => {
+            if answer.trim().is_empty() || answer.chars().count() > 16_000
+                || evidence_ids.len() > 64
+            {
+                return Err("Final answer is empty or exceeds configured size limits.".into());
+            }
         }
-        _ => {}
     }
     Ok(())
 }
