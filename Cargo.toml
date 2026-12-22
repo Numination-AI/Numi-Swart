@@ -1,0 +1,51 @@
+[workspace]
+members = [".", "crates/numi-memory", "crates/numi-tokenizer"]
+resolver = "2"
+
+[package]
+name = "numi-swart"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Numination coder model"
+license = "Apache-2.0"
+
+[lib]
+name = "numi_swart"
+path = "src/lib.rs"
+
+[[bin]]
+name = "numi-swart"
+path = "src/main.rs"
+
+[features]
+default = ["api"]
+api = ["dep:axum", "dep:tokio"]
+huggingface = ["dep:hf-hub"]
+candle-engine = [
+    "dep:candle-core",
+    "dep:candle-nn",
+    "dep:candle-transformers",
+    "dep:safetensors",
+]
+
+[dependencies]
+numi-memory = { path = "crates/numi-memory" }
+numi-tokenizer = { path = "crates/numi-tokenizer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+axum = { version = "0.8.9", optional = true, features = ["json", "http1", "tokio"] }
+tokio = { version = "1", optional = true, features = ["macros", "rt-multi-thread", "net", "signal"] }
+
+hf-hub = { version = "1.0.0", optional = true }
+candle-core = { version = "0.11.1", optional = true }
+candle-nn = { version = "0.11.1", optional = true }
+candle-transformers = { version = "0.11.1", optional = true }
+safetensors = { version = "0.8", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

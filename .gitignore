@@ -4,6 +4,20 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+
+/target/
+Cargo.lock.bak
+
+/data/
 *.sqlite3
 *.db
+.env
+.env.*
+!.env.example
+
+# Large weights stay outside Git.
+*.safetensors
+*.gguf
+*.onnx
+
 .DS_Store

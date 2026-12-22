@@ -1,0 +1,31 @@
+{
+  "app": { "name": "Numi-Swart", "log_level": "debug" },
+  "api": { "host": "127.0.0.1", "port": 9765 },
+  "model": {
+    "architecture": "decoder_only_transformer",
+    "provider": "huggingface",
+    "repository": "Chikng/Numi-Swart",
+    "revision": "main",
+    "weights_dir": "./assets/models",
+    "max_context_tokens": 1024
+  },
+  "tokenizer": {
+    "type": "unigram",
+    "path": "./assets/vocab/tokenizer.json",
+    "vocab_size": 8000
+  },
+  "memory": {
+    "database": "./data/numi-memory-dev.sqlite3",
+    "lexical_weight": 0.45,
+    "vector_weight": 0.55,
+    "max_candidates": 500
+  },
+  "brain": {
+    "reasoning": true,
+    "planner": true,
+    "decision": true,
+    "guess": true,
+    "self_reflect": true
+  },
+  "vision": { "enabled": false }
+}
