@@ -423,7 +423,7 @@ impl BrainRuntime {
             report.intent_summary = truncate(&turn.intent_summary, 500);
             report.subgoals = turn.subgoals.into_iter().take(24).collect();
             report.beliefs.unknowns = turn.unknowns.into_iter().take(24).collect();
-            report.beliefs.replace_hypotheses(turn.hypotheses);
+            report.beliefs.replace_hypotheses(turn.hypotheses.clone());
             report.events.push(BrainEvent::ModelTurn {
                 cycle,
                 summary: truncate(&turn.decision_summary, 500),
@@ -986,7 +986,7 @@ mod tests {
             &model, &mut NoTools, &PassingVerifier, contract(), None, None,
             ReasoningBudget { max_cycles: 1, max_model_calls: 1, ..ReasoningBudget::default() },
         ).expect("brain run");
-        assert_eq!(report.status, BrainRunStatus.BudgetExhausted);
+        assert_eq!(report.status, BrainRunStatus::BudgetExhausted);
         assert!(report.final_answer.is_none());
         assert!(report.verification_failures[0].contains("unknown evidence"));
     }
