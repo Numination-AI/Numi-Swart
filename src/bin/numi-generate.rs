@@ -29,26 +29,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let local_dir =
         env::var("NUMI_MODEL_DIR").unwrap_or_else(|_| config.model.weights_dir.clone());
     let local_config = Path::new(&local_dir).join("config.json");
-    let engine = if local_config.is_file() {
-        CandleLlamaEngine::from_local_dir(
-            &local_dir,
-            Device::Cpu,
-            dtype,
-            config.model.max_context_tokens,
-        )?
-    } else {
-        let repository = env::var("NUMI_MODEL_REPO")
-            .unwrap_or_else(|_| config.model.repository.clone());
-        let revision = env::var("NUMI_MODEL_REVISION")
-            .unwrap_or_else(|_| config.model.revision.clone());
-        CandleLlamaEngine::from_huggingface(
-            &repository,
-            &revision,
-            Device::Cpu,
-            dtype,
-            config.model.max_context_tokens,
-        )?
-    };
+    if !local_config.is_file() {
+        return Err(format!(
+            "local checkpoint not found at {}. Place config.json, tokenizer.json and safetensors weights in NUMI_MODEL_DIR.",
+            Path::new(&local_dir).display()
+        ).into());
+    }
+    let engine=CandleLlamaEngine::from_local_dir(
+        &local_dir,Device::Cpu,dtype,config.model.max_context_tokens
+    )?;
 
     let answer = engine.generate_text(&prompt, max_new_tokens)?;
     println!("{answer}");
