@@ -587,6 +587,10 @@ pub fn train_from_jsonl_paths(
         .map(|variable| variable.as_tensor().elem_count())
         .sum::<usize>();
 
+    // A requested step count is a minimum: never let a large corpus pass the
+    // readiness checks while the optimizer skips part of its training split.
+    let optimizer_updates = config.steps.max(training_windows.len());
+
     let optimizer_config = ParamsAdamW {
         lr: config.learning_rate,
         ..Default::default()
@@ -597,19 +601,19 @@ pub fn train_from_jsonl_paths(
     let mut random_state = config.seed.max(1);
     shuffle_order(&mut order, &mut random_state);
 
-    for step in 0..config.steps {
+    for step in 0..optimizer_updates {
         if step > 0 && step % order.len() == 0 {
             shuffle_order(&mut order, &mut random_state);
         }
         let window = &training_windows[order[step % order.len()]];
         let loss = window_loss(&model, window, &device)?;
         optimizer.backward_step(&loss)?;
-        if (step + 1) % 25 == 0 || step + 1 == config.steps {
+        if (step + 1) % 25 == 0 || step + 1 == optimizer_updates {
             println!(
                 "stage={} step={}/{} loss={:.4}",
                 stage.as_str(),
                 step + 1,
-                config.steps,
+                optimizer_updates,
                 loss.to_vec0::<f32>()?
             );
         }
@@ -629,7 +633,7 @@ pub fn train_from_jsonl_paths(
         "optimizer": "AdamW",
         "optimizer_state_saved": false,
         "training_stage": stage.as_str(),
-        "optimizer_updates_this_stage": config.steps,
+        "optimizer_updates_this_stage": optimizer_updates,
         "seed": config.seed,
         "validation_percent": config.validation_percent,
         "training_documents": training_documents.len(),
@@ -675,7 +679,7 @@ pub fn train_from_jsonl_paths(
         validation_documents: validation_documents.len(),
         training_windows: training_windows.len(),
         validation_windows: validation_windows.len(),
-        optimizer_updates: config.steps,
+        optimizer_updates,
         parameter_count,
         stage_training_tokens,
         pretraining_tokens,
@@ -868,6 +872,7 @@ mod tests {
         let summary = train_from_jsonl_paths(&[dataset], &output, config, Device::Cpu).unwrap();
 
         assert!(summary.parameter_count > 0);
+        assert!(summary.optimizer_updates >= summary.training_windows);
         assert!(summary.initial_loss.is_finite());
         assert!(summary.final_loss.is_finite());
         assert!(output.join("model.safetensors").is_file());
