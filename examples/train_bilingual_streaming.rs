@@ -52,6 +52,10 @@ impl Args {
         let mut i = 0;
         while i < values.len() {
             let key = values[i].as_str();
+            if key == "--help" || key == "-h" {
+                println!("train_bilingual_streaming --english FILE --spanish FILE --output DIR [--steps N] [--checkpoint-every N] [--context N] [--tokenizer-sample-mb N]");
+                return Ok(result);
+            }
             let value = values.get(i + 1).ok_or_else(|| {
                 IoError::new(ErrorKind::InvalidInput, format!("{key} requires a value"))
             })?;
@@ -63,10 +67,6 @@ impl Args {
                 "--checkpoint-every" => result.checkpoint_every = value.parse()?,
                 "--context" => result.context = value.parse()?,
                 "--tokenizer-sample-mb" => result.tokenizer_sample_mb = value.parse()?,
-                "--help" | "-h" => {
-                    println!("train_bilingual_streaming --english FILE --spanish FILE --output DIR [--steps N] [--checkpoint-every N] [--context N] [--tokenizer-sample-mb N]");
-                    std::process::exit(0);
-                }
                 other => {
                     return Err(IoError::new(
                         ErrorKind::InvalidInput,
