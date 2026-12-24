@@ -14,7 +14,7 @@ from pathlib import Path
 from datasets import load_dataset
 
 ROOT = Path("/content/Numi-Swart")
-CORPUS_DIR = Path("/content/numi-swart-corpus")
+CORPUS_DIR = Path(os.environ.get("NUMI_CORPUS_DIR", "/content/numi-swart-corpus"))
 DRIVE_ROOT = Path("/content/drive/MyDrive/Numi-Swart")
 CHECKPOINT_DIR = DRIVE_ROOT / "checkpoint"
 
