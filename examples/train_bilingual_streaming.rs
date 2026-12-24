@@ -288,6 +288,7 @@ fn save_checkpoint(
         "optimizer": "AdamW",
         "optimizer_state_saved": false,
         "optimizer_restart_on_resume": true,
+        "stream_resume": "replays prior windows to restore data cursor",
         "optimizer_updates": updates,
         "parameter_count": parameters,
         "pretraining_tokens": tokens,
@@ -396,6 +397,15 @@ fn main() -> Result<(), AnyError> {
     let optimizer_config = ParamsAdamW { lr: 3.0e-4, ..Default::default() };
     let mut optimizer = AdamW::new(varmap.all_vars(), optimizer_config)?;
     let mut stream = BilingualStream::new(args.english.clone(), args.spanish.clone())?;
+    if updates > 0 {
+        println!("Restoring corpus cursor by replaying {updates} previously consumed windows...");
+        for skipped in 0..updates {
+            let _ = stream.next_window(&tokenizer, model_config.max_position_embeddings)?;
+            if (skipped + 1) % 10_000 == 0 {
+                println!("resume_cursor={}/{}", skipped + 1, updates);
+            }
+        }
+    }
 
     for local_step in 1..=args.steps {
         let window = stream.next_window(&tokenizer, model_config.max_position_embeddings)?;
