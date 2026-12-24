@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -94,52 +93,79 @@ def build_corpus(
         return {"file": str(output), "bytes_on_disk": output.stat().st_size, "reused": True}
 
     partial = output.with_suffix(output.suffix + ".partial")
-    if partial.exists():
-        partial.unlink()
-
+    state_path = output.with_suffix(output.suffix + ".partial.state.json")
     print(f"\nStreaming {repo} / {config} -> {output}", flush=True)
     stream = load_dataset(repo, config, split="train", streaming=True)
     stream = stream.shuffle(seed=seed, buffer_size=SHUFFLE_BUFFER)
 
-    documents = 0
-    scanned = 0
-    text_bytes = 0
-    output.parent.mkdir(parents=True, exist_ok=True)
+    documents = scanned = text_bytes = file_bytes = 0
+    if partial.is_file() and state_path.is_file():
+        try:
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            scanned = int(saved["scanned"])
+            documents = int(saved["documents"])
+            text_bytes = int(saved["text_bytes"])
+            file_bytes = int(saved["file_bytes"])
+            with partial.open("rb+") as handle:
+                if handle.seek(0, os.SEEK_END) < file_bytes:
+                    raise ValueError("partial corpus is shorter than saved state")
+                handle.truncate(file_bytes)
+            stream = stream.skip(scanned)
+            print(f"Resuming {output.stem}: scanned={scanned:,}, docs={documents:,}", flush=True)
+        except Exception as exc:
+            print(f"Discarding invalid partial state: {exc}", flush=True)
+            partial.unlink(missing_ok=True)
+            state_path.unlink(missing_ok=True)
+            documents = scanned = text_bytes = file_bytes = 0
+    else:
+        partial.unlink(missing_ok=True)
+        state_path.unlink(missing_ok=True)
 
-    with partial.open("w", encoding="utf-8", newline="\n") as handle:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    mode = "ab" if file_bytes else "wb"
+    with partial.open(mode) as handle:
         for row in stream:
             scanned += 1
             text = extract_text(row).strip()
             if acceptable(text, row, spanish):
                 encoded_size = len(text.encode("utf-8"))
                 if text_bytes + encoded_size <= TARGET_BYTES:
-                    handle.write(json.dumps({"text": text}, ensure_ascii=False, separators=(",", ":")))
-                    handle.write("\n")
+                    line = json.dumps({"text": text}, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+                    handle.write(line)
                     documents += 1
                     text_bytes += encoded_size
 
             if scanned % 10_000 == 0:
                 handle.flush()
+                os.fsync(handle.fileno())
+                file_bytes = handle.tell()
+                state = {"scanned": scanned, "documents": documents, "text_bytes": text_bytes, "file_bytes": file_bytes}
+                temp_state = state_path.with_suffix(state_path.suffix + ".tmp")
+                temp_state.write_text(json.dumps(state), encoding="utf-8")
+                temp_state.replace(state_path)
                 print(
                     f"{output.stem}: scanned={scanned:,} docs={documents:,} "
                     f"text={text_bytes / 1024**3:.2f}/{TARGET_GB:.2f} GiB",
                     flush=True,
                 )
 
-            if text_bytes >= TARGET_BYTES:
-                break
-            if scanned >= MAX_SCAN:
+            if text_bytes >= TARGET_BYTES or scanned >= MAX_SCAN:
                 break
 
+        handle.flush()
+        os.fsync(handle.fileno())
+        file_bytes = handle.tell()
+
     if text_bytes < TARGET_BYTES:
-        partial.unlink(missing_ok=True)
         raise RuntimeError(
             f"{repo}/{config}: only collected {text_bytes / 1024**3:.2f} GiB "
             f"after scanning {scanned:,} documents; required {TARGET_GB:.2f} GiB. "
-            "Increase NUMI_MAX_SCAN and rerun."
+            "The partial corpus was preserved; increase NUMI_MAX_SCAN and rerun."
         )
 
     partial.replace(output)
+    state_path.unlink(missing_ok=True)
+
     manifest = {
         "source": repo,
         "config": config,
