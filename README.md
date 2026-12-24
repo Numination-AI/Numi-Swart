@@ -21,7 +21,8 @@ Use a Colab GPU runtime (Tesla T4 is supported by the intended configuration), t
 
 ```python
 from google.colab import drive
-drive.mount("/content/drive")
+if not os.path.isdir("/content/drive/MyDrive"):
+    drive.mount("/content/drive")
 
 import subprocess, os
 repo = "/content/Numi-Swart"
@@ -35,7 +36,7 @@ subprocess.run(["pip", "install", "-q", "datasets"], check=True)
 subprocess.run(["python", "scripts/colab_bilingual.py"], check=True)
 ```
 
-The script streams English from `HuggingFaceFW/fineweb` (`sample-10BT`) and Spanish from `epfml/FineWeb2-HQ-Plus` (`spa_Latn`). It filters documents and writes approximately 5 GiB of text per language to the Colab runtime, then compiles and runs the Rust streaming trainer. The shared checkpoint is stored in:
+The script streams English from `HuggingFaceFW/fineweb` (`sample-10BT`) and Spanish from `epfml/FineWeb2-HQ-Plus` (`spa_Latn`). It filters documents and writes approximately 5 GiB of text per language to the Colab runtime, then compiles and runs the Rust streaming trainer with a 128-document shuffle buffer, a 4 MiB tokenizer sample per language, a 512-token context and one Cargo build job by default. The shared checkpoint is stored in:
 
 ```text
 MyDrive/Numi-Swart/checkpoint/
@@ -48,7 +49,7 @@ Optional environment variables, set before running the script:
 - `NUMI_CORPUS_GB=5`: text target per language.
 - `NUMI_STEPS=50000`: updates in this Colab session.
 - `NUMI_CHECKPOINT_EVERY=1000`: checkpoint interval.
-- `NUMI_CONTEXT=1024`: sequence context.
+- `NUMI_CONTEXT=512`: sequence context.
 
 The 5 GiB per language setting is a corpus-download target, **not a guarantee that all 10 GiB will be processed in one Colab session**. Training throughput depends on the actual GPU runtime. The default corpus directory is temporary `/content`; set `NUMI_CORPUS_DIR=/content/drive/MyDrive/Numi-Swart/corpora` before running to preserve the two corpora across complete runtime resets (requires about 10 GiB of Drive space). The script does not promise that a free T4 can finish the full corpus or reach production quality in one run.
 
