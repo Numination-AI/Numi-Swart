@@ -34,10 +34,16 @@ IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 def memory_snapshot(label: str) -> None:
     try:
         import resource
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        own_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        child_peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         # Linux reports KiB; macOS reports bytes.
-        peak_gib = peak / (1024 ** 2)
-        print(f"[memory] {label}: python_peak_rss={peak_gib:.2f} GiB", flush=True)
+        own_gib = own_peak / (1024 ** 2)
+        child_gib = child_peak / (1024 ** 2)
+        print(
+            f"[memory] {label}: python_peak_rss={own_gib:.2f} GiB "
+            f"max_child_peak_rss={child_gib:.2f} GiB",
+            flush=True,
+        )
     except Exception:
         pass
 
