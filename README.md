@@ -41,7 +41,7 @@ The script streams English from `HuggingFaceFW/fineweb` (`sample-10BT`) and Span
 MyDrive/Numi-Swart/checkpoint/
 ```
 
-The checkpoint directory includes `model.safetensors`, `config.json`, `tokenizer.json`, `training_state.json` and `training_manifest.json`. Rerunning the cell reuses completed corpora and resumes from the last saved weights. AdamW optimizer moments are not currently persisted, so optimizer state restarts after a Colab interruption.
+The checkpoint directory includes `model.safetensors`, `config.json`, `tokenizer.json`, `training_state.json` and `training_manifest.json`. Rerunning the cell reuses completed corpora and resumes from the last saved weights. It replays previously consumed windows to restore the corpus cursor. AdamW optimizer moments are not currently persisted, so optimizer state restarts after a Colab interruption.
 
 Optional environment variables, set before running the script:
 
@@ -62,7 +62,7 @@ The dataset cards warn that web-derived corpora may contain personal information
 ## Training stages
 
 1. **Pretraining:** next-token learning from balanced English and Spanish text. This teaches language patterns; it does not by itself teach reliable assistant behavior.
-2. **Supervised fine-tuning (SFT):** a separate, bilingual ChatML conversation corpus with verified source licensing. Do not mix SFT conversations into raw-text pretraining.
+2. **Supervised fine-tuning (SFT):** a separate, bilingual ChatML conversation corpus with verified source licensing. Do not mix SFT conversations into raw-text pretraining. Candidate sources and licensing filters are documented in [docs/SFT_DATASETS.md](docs/SFT_DATASETS.md).
 3. **Evaluation:** separate English and Spanish held-out tests for comprehension, writing, factuality, code and instruction following.
 
 The current one-cell workflow performs stage 1 and creates a resumable pretraining checkpoint. It does not fabricate SFT data or label a pretraining-only checkpoint as chat-ready.
