@@ -24,6 +24,9 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check Colab pipeline syntax
+        run: python3 -m py_compile scripts/colab_bilingual.py
+
       - name: Check all workspace targets and features
         run: cargo check --workspace --all-targets --features candle-engine
 
