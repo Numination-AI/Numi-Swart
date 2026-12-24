@@ -44,7 +44,7 @@ impl Args {
             spanish: PathBuf::from("/content/numi-swart-corpus/spanish.jsonl"),
             output: PathBuf::from("/content/drive/MyDrive/Numi-Swart/checkpoint"),
             steps: 50_000,
-            checkpoint_every: 250,
+            checkpoint_every: 1_000,
             context: 1024,
             tokenizer_sample_mb: 16,
         };
@@ -280,7 +280,10 @@ fn save_checkpoint(
         &output.join("config.json"),
         &serde_json::to_vec_pretty(model_config)?,
     )?;
-    tokenizer.save(output.join("tokenizer.json"))?;
+    let tokenizer_path = output.join("tokenizer.json");
+    let tokenizer_tmp = output.join("tokenizer.json.tmp");
+    tokenizer.save(&tokenizer_tmp)?;
+    fs::rename(tokenizer_tmp, tokenizer_path)?;
 
     let state = serde_json::json!({
         "format_version": 4,
@@ -318,10 +321,10 @@ fn main() -> Result<(), AnyError> {
         .iter()
         .any(|path| path.exists());
     let resume = any_checkpoint_file;
-    if resume && !(weights_path.is_file() && config_path.is_file() && tokenizer_path.is_file()) {
+    if resume && !(weights_path.is_file() && config_path.is_file() && tokenizer_path.is_file() && state_path.is_file()) {
         return Err(IoError::new(
             ErrorKind::InvalidData,
-            "incomplete checkpoint: model.safetensors, config.json and tokenizer.json must all exist",
+            "incomplete checkpoint: model.safetensors, config.json, tokenizer.json and training_state.json must all exist",
         ).into());
     }
 
