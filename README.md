@@ -47,7 +47,7 @@ Optional environment variables, set before running the script:
 
 - `NUMI_CORPUS_GB=5`: text target per language.
 - `NUMI_STEPS=50000`: updates in this Colab session.
-- `NUMI_CHECKPOINT_EVERY=250`: checkpoint interval.
+- `NUMI_CHECKPOINT_EVERY=1000`: checkpoint interval.
 - `NUMI_CONTEXT=1024`: sequence context.
 
 The 5 GiB per language setting is a corpus-download target, **not a guarantee that all 10 GiB will be processed in one Colab session**. Training throughput depends on the actual GPU runtime. The script is resumable; it does not promise that a free T4 can finish the full corpus or reach production quality in one run.
