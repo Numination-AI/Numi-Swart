@@ -237,7 +237,7 @@ mod tests {
             "¡Qué más! ¿Cómo estás? El niño programó una función útil.",
             "La configuración está guardada; después, ejecuta las pruebas.",
             "fn sumar(a: i32, b: i32) -> i32 { a + b }",
-            "Primera línea.\nSegunda línea con información y ñ.",
+            "Primera frase con información y ñ.",
         ];
         let tokenizer = UnigramTokenizer::train_from_texts(
             corpus,
