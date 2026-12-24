@@ -25,15 +25,33 @@ MIN_CHARS = 300
 MAX_CHARS = 50_000
 MIN_QUALITY = 0.65
 MIN_LANGUAGE_SCORE = 0.98
-SHUFFLE_BUFFER = 50_000
+SHUFFLE_BUFFER = int(os.environ.get("NUMI_SHUFFLE_BUFFER", "128"))
 
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
+def memory_snapshot(label: str) -> None:
+    try:
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux reports KiB; macOS reports bytes.
+        peak_gib = peak / (1024 ** 2)
+        print(f"[memory] {label}: python_peak_rss={peak_gib:.2f} GiB", flush=True)
+    except Exception:
+        pass
+
+
 def run(command: list[str], **kwargs) -> None:
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, check=True, **kwargs)
+    print("\\n[stage] " + " ".join(command), flush=True)
+    memory_snapshot("before subprocess")
+    try:
+        subprocess.run(command, check=True, **kwargs)
+    except subprocess.CalledProcessError as exc:
+        print(f"[failed] exit={exc.returncode}; negative values indicate a signal", flush=True)
+        memory_snapshot("after failed subprocess")
+        raise
+    memory_snapshot("after subprocess")
 
 
 def ensure_drive() -> None:
@@ -95,6 +113,7 @@ def build_corpus(
     partial = output.with_suffix(output.suffix + ".partial")
     state_path = output.with_suffix(output.suffix + ".partial.state.json")
     print(f"\nStreaming {repo} / {config} -> {output}", flush=True)
+    print(f"shuffle_buffer={SHUFFLE_BUFFER} documents (small RAM footprint)", flush=True)
     stream = load_dataset(repo, config, split="train", streaming=True)
     stream = stream.shuffle(seed=seed, buffer_size=SHUFFLE_BUFFER)
 
@@ -244,6 +263,11 @@ def main() -> None:
     env = os.environ.copy()
     env["NUMI_DEVICE"] = "cuda"
     env["CUDA_VISIBLE_DEVICES"] = "0"
+    env["CARGO_BUILD_JOBS"] = os.environ.get("CARGO_BUILD_JOBS", "1")
+    print(f"cargo_build_jobs={env['CARGO_BUILD_JOBS']}", flush=True)
+    print(f"shuffle_buffer={SHUFFLE_BUFFER}", flush=True)
+    print(f"corpus_dir={CORPUS_DIR}", flush=True)
+    print(f"checkpoint_dir={CHECKPOINT_DIR}", flush=True)
 
     run([
         "cargo", "build", "--release",
