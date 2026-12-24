@@ -232,6 +232,32 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_spanish_punctuation_newlines_and_code() {
+        let corpus = [
+            "¡Qué más! ¿Cómo estás? El niño programó una función útil.",
+            "La configuración está guardada; después, ejecuta las pruebas.",
+            "fn sumar(a: i32, b: i32) -> i32 { a + b }",
+            "Primera línea.\nSegunda línea con información y ñ.",
+        ];
+        let tokenizer = UnigramTokenizer::train_from_texts(
+            corpus,
+            &UnigramTrainingConfig {
+                vocab_size: 256,
+                ..UnigramTrainingConfig::default()
+            },
+        )
+        .unwrap();
+
+        for sentence in corpus {
+            let ids = tokenizer.encode(sentence).unwrap();
+            let decoded = tokenizer.decode(&ids).unwrap();
+            assert_eq!(decoded, sentence);
+            assert!(!decoded.contains('▁'));
+            assert!(!decoded.contains("<unk>"));
+        }
+    }
+
+    #[test]
     fn special_tokens_have_distinct_valid_ids() {
         let tokenizer = UnigramTokenizer::train_from_texts(
             ["hola mundo", "Numi aprende lenguaje"],
