@@ -50,7 +50,7 @@ Optional environment variables, set before running the script:
 - `NUMI_CHECKPOINT_EVERY=1000`: checkpoint interval.
 - `NUMI_CONTEXT=1024`: sequence context.
 
-The 5 GiB per language setting is a corpus-download target, **not a guarantee that all 10 GiB will be processed in one Colab session**. Training throughput depends on the actual GPU runtime. The script is resumable; it does not promise that a free T4 can finish the full corpus or reach production quality in one run.
+The 5 GiB per language setting is a corpus-download target, **not a guarantee that all 10 GiB will be processed in one Colab session**. Training throughput depends on the actual GPU runtime. The default corpus directory is temporary `/content`; set `NUMI_CORPUS_DIR=/content/drive/MyDrive/Numi-Swart/corpora` before running to preserve the two corpora across complete runtime resets (requires about 10 GiB of Drive space). The script does not promise that a free T4 can finish the full corpus or reach production quality in one run.
 
 ## Data sources and attribution
 
