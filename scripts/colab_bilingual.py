@@ -278,21 +278,17 @@ def main() -> None:
 
     steps = os.environ.get("NUMI_STEPS", "50000")
     checkpoint_every = os.environ.get("NUMI_CHECKPOINT_EVERY", "1000")
-    context = os.environ.get("NUMI_CONTEXT", "1024")
+    context = os.environ.get("NUMI_CONTEXT", "512")
 
     run([
-        "cargo", "run", "--release",
-        "--example", "train_bilingual_streaming",
-        "--no-default-features",
-        "--features", "candle-engine cuda",
-        "--",
+        str(ROOT / "target/release/examples/train_bilingual_streaming"),
         "--english", str(CORPUS_DIR / "english.jsonl"),
         "--spanish", str(CORPUS_DIR / "spanish.jsonl"),
         "--output", str(CHECKPOINT_DIR),
         "--steps", steps,
         "--checkpoint-every", checkpoint_every,
         "--context", context,
-        "--tokenizer-sample-mb", os.environ.get("NUMI_TOKENIZER_SAMPLE_MB", "16"),
+        "--tokenizer-sample-mb", os.environ.get("NUMI_TOKENIZER_SAMPLE_MB", "4"),
     ], env=env)
 
     required = [
