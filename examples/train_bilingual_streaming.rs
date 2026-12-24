@@ -268,6 +268,7 @@ fn save_checkpoint(
     tokens: u64,
     english_tokens: u64,
     spanish_tokens: u64,
+    sft_tokens: u64,
     parameters: usize,
 ) -> Result<(), AnyError> {
     let weights = output.join("model.safetensors");
@@ -292,7 +293,7 @@ fn save_checkpoint(
         "pretraining_tokens": tokens,
         "english_pretraining_tokens": english_tokens,
         "spanish_pretraining_tokens": spanish_tokens,
-        "supervised_finetuning_tokens": 0,
+        "supervised_finetuning_tokens": sft_tokens,
         "tokenizer": "Unigram",
         "vocab_size": tokenizer.vocab_size(),
         "language_mix": "alternating English and Spanish documents"
@@ -372,6 +373,7 @@ fn main() -> Result<(), AnyError> {
     let mut tokens = previous_state["pretraining_tokens"].as_u64().unwrap_or(0);
     let mut english_tokens = previous_state["english_pretraining_tokens"].as_u64().unwrap_or(0);
     let mut spanish_tokens = previous_state["spanish_pretraining_tokens"].as_u64().unwrap_or(0);
+    let sft_tokens = previous_state["supervised_finetuning_tokens"].as_u64().unwrap_or(0);
 
     let device: Device = select_device().map_err(IoError::other)?;
     println!("device={device:?}");
@@ -438,6 +440,7 @@ fn main() -> Result<(), AnyError> {
                 tokens,
                 english_tokens,
                 spanish_tokens,
+                sft_tokens,
                 parameters,
             )?;
             let manifest = serde_json::json!({
