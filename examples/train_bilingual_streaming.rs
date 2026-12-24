@@ -45,7 +45,7 @@ impl Args {
             output: PathBuf::from("/content/drive/MyDrive/Numi-Swart/checkpoint"),
             steps: 50_000,
             checkpoint_every: 1_000,
-            context: 1024,
+            context: 512,
             tokenizer_sample_mb: 16,
         };
         let values = env::args().skip(1).collect::<Vec<_>>();
@@ -317,16 +317,27 @@ fn main() -> Result<(), AnyError> {
     let config_path = args.output.join("config.json");
     let tokenizer_path = args.output.join("tokenizer.json");
     let state_path = args.output.join("training_state.json");
-    let any_checkpoint_file = [weights_path.as_path(), config_path.as_path(), tokenizer_path.as_path()]
-        .iter()
-        .any(|path| path.exists());
-    let resume = any_checkpoint_file;
-    if resume && !(weights_path.is_file() && config_path.is_file() && tokenizer_path.is_file() && state_path.is_file()) {
-        return Err(IoError::new(
-            ErrorKind::InvalidData,
-            "incomplete checkpoint: model.safetensors, config.json, tokenizer.json and training_state.json must all exist",
-        ).into());
+    let checkpoint_paths = [
+        weights_path.as_path(),
+        config_path.as_path(),
+        tokenizer_path.as_path(),
+        state_path.as_path(),
+    ];
+    let checkpoint_complete = checkpoint_paths.iter().all(|path| path.is_file());
+    let checkpoint_started = checkpoint_paths.iter().any(|path| path.exists());
+
+    // A first run can be interrupted after writing tokenizer/config but before
+    // the first complete weights checkpoint. Discard that incomplete bootstrap
+    // instead of treating it as a resumable model.
+    if checkpoint_started && !checkpoint_complete {
+        println!("incomplete initial checkpoint detected; restarting model initialization");
+        for path in checkpoint_paths {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
     }
+    let resume = checkpoint_complete;
 
     let tokenizer = if resume {
         UnigramTokenizer::from_file(&tokenizer_path)?
