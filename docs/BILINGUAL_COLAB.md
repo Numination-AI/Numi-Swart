@@ -37,11 +37,12 @@ La celda monta Drive, obtiene main, instala Rust estable si no está instalado, 
 
 ## Almacenamiento
 
-- Corpus temporal: `/content/numi-swart-corpus/`.
+- Corpus temporal por defecto: `/content/numi-swart-corpus/`.
 - Checkpoint persistente: `/content/drive/MyDrive/Numi-Swart/checkpoint/`.
+- Para conservar los 10 GiB de corpus entre reinicios completos de Colab, configura `NUMI_CORPUS_DIR=/content/drive/MyDrive/Numi-Swart/corpora` antes de ejecutar el script; requiere al menos ese espacio libre en Drive.
 - Metadatos del origen: `/content/drive/MyDrive/Numi-Swart/corpus_manifest.json`.
 
-Cada corpus tiene un objetivo de 5 GiB de texto útil. Los archivos parciales registran un estado y pueden continuar tras una interrupción de Colab, siempre que se mantenga el mismo dataset, semilla y configuración. La reanudación del entrenamiento carga pesos y contadores, vuelve a recorrer las ventanas ya consumidas para recuperar el punto del corpus y continúa en la siguiente ventana. Este recorrido de recuperación requiere tiempo adicional; los momentos internos de AdamW se reinician.
+Cada corpus tiene un objetivo de 5 GiB de texto útil. Los archivos parciales registran un estado y pueden continuar tras una interrupción del proceso mientras el directorio siga disponible. El almacenamiento predeterminado en `/content` desaparece al reiniciar el runtime; para persistir los corpus entre sesiones, usa `NUMI_CORPUS_DIR` en Drive. La continuación exige el mismo dataset, semilla y configuración. La reanudación del entrenamiento carga pesos y contadores, vuelve a recorrer las ventanas ya consumidas para recuperar el punto del corpus y continúa en la siguiente ventana. Este recorrido de recuperación requiere tiempo adicional; los momentos internos de AdamW se reinician.
 
 ## Control de entrenamiento
 
