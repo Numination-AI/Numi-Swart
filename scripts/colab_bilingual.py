@@ -121,6 +121,13 @@ def build_corpus(
     if partial.is_file() and state_path.is_file():
         try:
             saved = json.loads(state_path.read_text(encoding="utf-8"))
+            if (
+                saved.get("repo") != repo
+                or saved.get("config") != config
+                or int(saved.get("seed", -1)) != seed
+                or int(saved.get("shuffle_buffer", -1)) != SHUFFLE_BUFFER
+            ):
+                raise ValueError("partial corpus was created with a different source, seed or shuffle buffer")
             scanned = int(saved["scanned"])
             documents = int(saved["documents"])
             text_bytes = int(saved["text_bytes"])
@@ -158,7 +165,16 @@ def build_corpus(
                 handle.flush()
                 os.fsync(handle.fileno())
                 file_bytes = handle.tell()
-                state = {"scanned": scanned, "documents": documents, "text_bytes": text_bytes, "file_bytes": file_bytes}
+                state = {
+                    "repo": repo,
+                    "config": config,
+                    "seed": seed,
+                    "shuffle_buffer": SHUFFLE_BUFFER,
+                    "scanned": scanned,
+                    "documents": documents,
+                    "text_bytes": text_bytes,
+                    "file_bytes": file_bytes,
+                }
                 temp_state = state_path.with_suffix(state_path.suffix + ".tmp")
                 temp_state.write_text(json.dumps(state), encoding="utf-8")
                 temp_state.replace(state_path)
