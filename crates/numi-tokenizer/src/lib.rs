@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_spanish_punctuation_newlines_and_code() {
+    fn round_trips_spanish_punctuation_and_code() {
         let corpus = [
             "¡Qué más! ¿Cómo estás? El niño programó una función útil.",
             "La configuración está guardada; después, ejecuta las pruebas.",
