@@ -46,7 +46,7 @@ Cada corpus tiene un objetivo de 5 GiB de texto útil. Los archivos parciales re
 
 ## Control de entrenamiento
 
-Valores predeterminados: contexto 1024, 50.000 actualizaciones por sesión y checkpoint cada 1000 actualizaciones. Se pueden cambiar antes de ejecutar:
+Valores predeterminados: contexto 512, 50.000 actualizaciones por sesión y checkpoint cada 1000 actualizaciones. Se pueden cambiar antes de ejecutar:
 
 ```python
 import os
@@ -54,7 +54,7 @@ os.environ["NUMI_CORPUS_GB"] = "5"
 os.environ["NUMI_MAX_SCAN"] = "15000000"
 os.environ["NUMI_STEPS"] = "50000"
 os.environ["NUMI_CHECKPOINT_EVERY"] = "1000"
-os.environ["NUMI_CONTEXT"] = "1024"
+os.environ["NUMI_CONTEXT"] = "512"
 ```
 
 El objetivo de descarga no significa que se entrenen los 10 GiB en una sesión. El tiempo disponible de Colab, el throughput de la GPU y el tamaño real de los documentos determinan cuánto se procesa por sesión.
