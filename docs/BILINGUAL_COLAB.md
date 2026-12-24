@@ -18,10 +18,12 @@ Ambas fichas publican ODC-By 1.0 y remiten a términos de Common Crawl. FineWeb2
 En Colab, selecciona un runtime GPU y ejecuta esta única celda:
 
 ```python
-from google.colab import drive
-drive.mount("/content/drive")
+import os, subprocess, sys
 
-import subprocess, os
+from google.colab import drive
+if not os.path.isdir("/content/drive/MyDrive"):
+    drive.mount("/content/drive")
+
 repo = "/content/Numi-Swart"
 if not os.path.isdir(repo):
     subprocess.run(["git", "clone", "https://github.com/Numination-AI/Numi-Swart.git", repo], check=True)
@@ -29,8 +31,13 @@ else:
     subprocess.run(["git", "-C", repo, "pull", "--ff-only", "origin", "main"], check=True)
 
 os.chdir(repo)
-subprocess.run(["pip", "install", "-q", "datasets"], check=True)
-subprocess.run(["python", "scripts/colab_bilingual.py"], check=True)
+os.environ["NUMI_SHUFFLE_BUFFER"] = "128"
+os.environ["NUMI_TOKENIZER_SAMPLE_MB"] = "4"
+os.environ["NUMI_CONTEXT"] = "512"
+os.environ["CARGO_BUILD_JOBS"] = "1"
+
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "datasets"], check=True)
+subprocess.run([sys.executable, "-u", "scripts/colab_bilingual.py"], check=True)
 ```
 
 La celda monta Drive, obtiene main, instala Rust estable si no está instalado, prepara los dos corpus por streaming, compila Candle con CUDA, entrena y valida los archivos del checkpoint.
