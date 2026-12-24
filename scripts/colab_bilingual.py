@@ -253,7 +253,7 @@ def main() -> None:
     ], env=env)
 
     steps = os.environ.get("NUMI_STEPS", "50000")
-    checkpoint_every = os.environ.get("NUMI_CHECKPOINT_EVERY", "250")
+    checkpoint_every = os.environ.get("NUMI_CHECKPOINT_EVERY", "1000")
     context = os.environ.get("NUMI_CONTEXT", "1024")
 
     run([
