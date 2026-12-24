@@ -338,7 +338,7 @@ fn main() -> Result<(), AnyError> {
         tokenizer
     };
 
-    let mut model_config = if resume {
+    let model_config = if resume {
         serde_json::from_slice::<ScratchModelConfig>(&fs::read(&config_path)?)?
     } else {
         let mut config = ScratchModelConfig::default();
@@ -381,7 +381,7 @@ fn main() -> Result<(), AnyError> {
     println!("vocab_size={}", tokenizer.vocab_size());
     println!("context={}", model_config.max_position_embeddings);
 
-    let varmap = VarMap::new();
+    let mut varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
     let model = ScratchTransformer::new(vb, model_config.clone())?;
     if resume {
