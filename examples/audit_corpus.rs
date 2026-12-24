@@ -46,7 +46,7 @@ fn audit_file(path: &Path) -> io::Result<bool> {
             .filter(|character| *character == '\u{FFFD}')
             .count();
         stats.control_characters += line.chars()
-            .filter(|character| character.is_control() && !matches!(character, '\t' | '\r' | '\n'))
+            .filter(|character| character.is_control() && !matches!(*character, '\t' | '\r' | '\n'))
             .count();
 
         if MOJIBAKE_MARKERS.iter().any(|marker| line.contains(marker)) {
